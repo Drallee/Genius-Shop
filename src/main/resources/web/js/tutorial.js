@@ -3,8 +3,9 @@
 
     // Keep IDs stable. Bump only a changed section's revision to onboard existing users.
     const sections = [
-        { id: 'workspace', revision: 1, title: 'Workspace', steps: [
-            { target: '#navigation-toggle', title: 'Move between sections', text: 'Use the navigation menu to choose a part of the shop configuration. Your current section appears beside this button.' },
+        { id: 'workspace', revision: 2, title: 'Workspace', steps: [
+            { target: '#navigation-toggle', title: 'Move between sections', text: 'Use the navigation menu to choose a part of the shop configuration. Your current section appears beside this button. You only see the sections your editor permissions allow.' },
+            { target: ['#editor-shortcuts-button', '#navigation-toggle'], title: 'Keyboard shortcuts', text: 'Shortcuts lists every key. Ctrl+S saves this section\'s draft, Ctrl+Shift+S opens Review & Publish, Ctrl+H opens History, Ctrl+F searches shops, and Ctrl+/ opens the list. Use Command instead of Ctrl on macOS.' },
             { target: '#editor-tutorial-help', title: 'Return to a tutorial', text: 'Open Tutorial to replay the full walkthrough, choose one section, or change new-feature tutorial preferences.' }
         ] },
         { id: 'mainmenu', revision: 3, title: 'Main menu', tab: 'mainmenu', steps: [
@@ -22,7 +23,7 @@
             { target: '#group-modal-dynamicPricing label', task: 'dynamic', itemEditor: true, title: 'Dynamic prices and campaigns', text: 'Enable Dynamic Pricing to reveal its minimum, maximum, and change settings. Formulas provide custom price calculations, and campaigns apply scheduled multipliers.' },
             { target: '#modal-permission', task: 'permission', itemEditor: true, title: 'Permissions and trading conditions', text: 'Enter tutorial.practice as the item permission. Advanced conditions also support player levels, game modes, and world restrictions. This permission is only being applied to a temporary practice item.' },
             { target: '#group-modal-enableCommands label', task: 'item-commands', itemEditor: true, title: 'Run commands on purchase', text: 'Enable Commands and enter say Practice %player% in the Commands field. Commands can run as console or player. No command is executed by this tutorial.' },
-            { target: '#edit-modal button[onclick="saveEditModal()"]', task: 'item-save', itemEditor: true, title: 'Apply the practice item edits', text: 'Click the item dialog\'s Save button to apply your edits to the temporary item. This is not Save Tab or Publish All: no practice data is sent to the server.' },
+            { target: '#edit-modal button[onclick="saveEditModal()"]', task: 'item-save', itemEditor: true, title: 'Apply the practice item edits', text: 'Click the item dialog\'s Save button to apply your edits to the temporary item. This is not Save Draft or Review & Publish: no practice data is sent to the server.' },
             { target: '#preview-grid .gui-slot.filled', task: 'drag', modal: true, title: 'Click and drag to arrange items', text: 'Drag the diamond to another preview slot. Dropping onto an occupied slot swaps items. On touch devices or with a keyboard, click the diamond, change Slot to 2, and click the item dialog\'s Save instead.' },
             { target: '#shop-tab button[onclick="addItem()"]', task: 'item-add', title: 'Find or add shop items', text: 'Click Add Item to create another temporary item. Outside the tutorial, search and sort the item list to find the entry you need.' },
             { target: '#modal-clone-item-btn', itemEditor: true, title: 'Reuse an item in other shops', text: 'Export Item copies an item definition for reuse. Clone to Shop or Clone to Multiple copies it to selected shops. Those are editing actions; this tutorial never activates them or the item Save button.' }
@@ -46,19 +47,29 @@
         { id: 'customitems', revision: 2, title: 'Custom items', tab: 'customitems', steps: [
             { target: '#customitems-tab button[onclick="addCustomItem()"]', task: 'customitem-add', title: 'Reusable item definitions', text: 'Click Add Item to create a temporary reusable item definition. Its controls configure click triggers, actions, multipliers, and other behavior.' }
         ] },
+        { id: 'salesanalytics', revision: 1, title: 'Sales', tab: 'salesanalytics', steps: [
+            { target: '#sales-filters', title: 'Filter completed sales', text: 'Choose a date range, shop, and item to see completed purchases, sales, and wand sales. Dates are in UTC. Failed or refunded trades are never counted.' },
+            { target: ['#sales-results', '#sales-filters'], title: 'Read the results', text: 'Totals split purchases from sales, and money flow shows what left and entered player balances. Popular Items ranks turnover. Select one shop and item to see its daily price history.' }
+        ] },
         { id: 'stockanalytics', revision: 1, title: 'Stock analytics', tab: 'stockanalytics', steps: [
             { target: '#stock-analytics-generated', title: 'Inspect stock', text: 'Review stock usage and resets here. Viewing this section does not change the stock counters.' }
         ] },
         { id: 'dataeditor', revision: 1, title: 'Stored data', tab: 'dataeditor', steps: [
             { target: '#data-editor-generated', title: 'Persistent counters', text: 'Inspect stored player counts, global counts, and reset data. Data editing actions affect live stored values, so review each action carefully.' }
         ] },
-        { id: 'guisettings', revision: 2, title: 'GUI settings', tab: 'guisettings', steps: [
-            { target: '#gui-settings-container [onclick="GuiLayout.edit(\'backButton\')"]', task: 'gui-open', modal: true, title: 'Shared GUI settings', text: 'Click the Back Button entry to edit a navigation button. The layout selector chooses shared defaults or a specific shop.' },
+        { id: 'guisettings', revision: 3, title: 'GUI settings', tab: 'guisettings', steps: [
+            { target: '#gui-layout-scope', title: 'Choose which layout to edit', text: 'Layout for picks Shared defaults, one shop, or the Search, Favorites, and Recent menus players open in game. A shop or menu without its own layout uses the shared defaults. Reset Layout returns it to them.' },
+            { target: '.gui-paint-tools', title: 'Paint slot types', text: 'Select / Edit changes a button or the filler. The paint tools mark slots as item area, filler, air, or a chosen button. Air always stays empty. Overlapping buttons or slots that do not fit block publishing.' },
+            { target: '.gui-layout-action-buttons', title: 'Repair and reset', text: 'Repair Slots fixes an older draft with invalid or overlapping slots; review the preview before saving. Unused item-area slots can stay air, show the filler, or show a separate item.' },
+            { target: '#gui-settings-container [onclick="GuiLayout.edit(\'backButton\')"]', task: 'gui-open', modal: true, title: 'Shared GUI settings', text: 'Click the Back Button entry to edit a navigation button. The Search, Favorites, Recent, Previous, and Next buttons are edited the same way.' },
             { target: '#name', task: 'gui-name', modal: true, title: 'Edit a shared button', text: 'Change Display Name to Practice back. Button names and lore are configured here.' },
             { target: '#edit-modal button[onclick="saveEditModal()"]', task: 'gui-save', modal: true, title: 'Apply the practice button', text: 'Click the dialog\'s Save to apply the temporary name. Your real button will return when you exit the tutorial.' }
         ] },
-        { id: 'saving', revision: 3, title: 'Saving and history', steps: [
-            { target: '.sticky-footer-actions', title: 'Review before saving', text: 'Save Draft keeps the current section separate from the live server. Review & Publish saves all sections as a draft, checks references, and shows the changes before you explicitly publish. History versions restore into the draft too. During practice server writes and autosave are blocked; Finish restores your original drafts and preferences.' }
+        { id: 'saving', revision: 4, title: 'Saving and history', steps: [
+            { target: ['.sticky-footer-actions button[onclick="manualSave()"]', '.sticky-footer-actions'], title: 'Save a draft', text: 'Save Draft stores this section separately from the live server. Drafts are yours alone and survive reloads, logins, and restarts. Autosave also saves drafts only; it never publishes.' },
+            { target: ['.sticky-footer-actions button[onclick="publishChanges()"]', '.sticky-footer-actions'], title: 'Review & Publish', text: 'Review & Publish checks every section and shows what changed. Only its Publish button updates the live server. If the draft or live files changed after your review, review again first.' },
+            { target: ['#save-conflict-notice', '#draft-status', '.sticky-footer-actions'], title: 'Save conflicts', text: 'If another tab saved the same file first, a conflict appears instead of overwriting it. Keep Editing, download your version, reload the latest one, or reconcile both. Your other edits stay untouched.' },
+            { target: ['.sticky-footer-actions button[onclick="openActivityLogModal()"]', '.sticky-footer-actions'], title: 'History', text: 'History shows earlier versions of each file. Restoring one puts it in your draft, not on the live server. During this tutorial server writes and autosave are blocked; Finish restores your original drafts and preferences.' }
         ] }
     ];
 
@@ -141,7 +152,8 @@
         }
         if (!allowed) {
             event.preventDefault(); event.stopImmediatePropagation();
-            if (event.type === 'focusin') panel.querySelector('button').focus({ preventScroll: true });
+            // The panel is empty while a step switches to interactive mode.
+            if (event.type === 'focusin') panel.querySelector('button')?.focus({ preventScroll: true });
         } else if (event.type === 'keydown' && ['Enter', ' '].includes(event.key) &&
             event.target.matches('.gui-slot.filled,.custom-select-trigger,.custom-select-option')) {
             event.preventDefault(); event.stopImmediatePropagation(); event.target.click();

@@ -209,13 +209,15 @@ const snapshot = () => JSON.stringify({ items, currentShopSettings, currentShopF
             assert.equal(await tour.isVisible(), false, visited.join(', '));
             for (const task of ['shop-open', 'material', 'price', 'lore', 'item-save', 'drag', 'item-add', 'campaign-save', 'command-name', 'customitem-add', 'gui-save']) assert.ok(practiced.includes(task), task);
             assert.ok(visited.includes('Inspect stock') && visited.includes('Persistent counters'));
+            for (const title of ['Keyboard shortcuts', 'Filter completed sales', 'Choose which layout to edit', 'Paint slot types',
+                'Repair and reset', 'Save a draft', 'Review & Publish', 'Save conflicts', 'History']) assert.ok(visited.includes(title), title);
             assert.equal(await page.locator('#edit-modal').isVisible(), false);
             assert.equal(await page.evaluate(snapshot), baseline);
             assert.equal(await page.evaluate(() => items === window.originalTutorialItems), true);
             assert.deepEqual(await page.evaluate(() => [localStorage.getItem('autoSaveEnabled'), localStorage.getItem('autoSaveMode')]), preferences);
             assert.equal(await page.evaluate(() => currentTab), 'mainmenu');
             const stored = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);
-            assert.equal(Object.keys(stored.sections).length, 12);
+            assert.equal(Object.keys(stored.sections).length, 13);
             assert.ok(Object.values(stored.sections).every(section => section.status === 'completed'));
             if (viewport.width > 900) {
                 // Back cancels pending advancement, and revisiting a finished task stays readable.
