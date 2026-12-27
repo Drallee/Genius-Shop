@@ -472,7 +472,7 @@
             }
             index++;
         }
-        if (index >= steps.length) return finish();
+        if (index >= steps.length || !target) return finish();
         const step = steps[index];
         if (step.task) {
             if (!taskInstances.has(step)) taskInstances.set(step, global.EditorTutorialPractice.task(step.task));
