@@ -1,8 +1,12 @@
-# Genius Shop v1.7.0-TB.26.10.07
+# Genius Shop v1.7.0
 
 A data-driven economy shop plugin for Minecraft 1.21 Bukkit/Spigot servers and Paper/Purpur, with configurable inventory menus, dynamic pricing, stock management, scheduled campaigns, and a built-in web editor.
 
 [Download](https://modrinth.com/plugin/genius-shop) | [Changelog](CHANGELOG.md) | [Wiki](https://github.com/Drallee/Genius-Shop/wiki)
+
+## What's New in 1.7.0: Ledger & Layouts
+
+The last update of 2026 brings a permanent transaction ledger with a Sales dashboard, durable refund recovery, price-route simulation, in-game search with favorites and recent items, fully customizable menu layouts, and a team-ready web editor with private drafts, reviewed publishing, conflict protection, and granular roles. See the [changelog](CHANGELOG.md) for the full list and upgrade notes.
 
 ## Requirements
 
@@ -189,6 +193,7 @@ See [Web Editor](wiki/Web-Editor.md) for authentication, HTTPS, network troubles
 | `/shop refunds retry <id>` | Retry a pending refund for an online player | `geniusshop.refunds` |
 | `/shop refunds review <id> <paid\|unpaid> <note>` | Record the checked provider outcome of an uncertain refund | `geniusshop.refunds` |
 | `/shop exportitem [file-name]` | Export the held item to JSON | `geniusshop.exportitem` |
+| `/shop giveitem <player> <item-id> [amount]` | Give a custom item from `custom-items.yml` | `geniusshop.giveitem` |
 
 Use and bulk-sell permissions default to everyone; administrative permissions default to operators. `geniusshop.admin` includes the declared administrative child permissions. Custom shop/item permissions remain separate.
 
@@ -258,6 +263,7 @@ proof that every possible route is unprofitable. Estimates assume enough capital
 and inventory/storage, any required confirmation, and eligible initial safety
 history; provider rounding, fees, other plugins, and command side effects are not
 simulated.
+
 ### Delegated Web Editor Access
 
 Delegated nodes default to **false** and independently allow editor login, including `/shop editor`, UUID login, links, and codes. Players must still be online and pass the existing session/IP checks. `geniusshop.admin`, legacy `shop.admin`, and OP retain full access; granular denials do not restrict a full administrator. Remove full-admin/OP access when delegating a limited role.
@@ -422,11 +428,11 @@ alone cannot identify a spawner or make one item-spawner type sell as another.
 Purchases preserve the provider's item data and apply explicitly required shop
 names/lore so new purchases satisfy the same resale restrictions.
 
-The bundled item-spawner examples use `require-name: false` and `require-lore: false`
-to accept existing native SmartSpawner items. For an existing server, set these
-values on the relevant entries in `plugins/GeniusShop/shops/spawners.yml` and run
-`/shop reload`; existing shop files are not overwritten on upgrade. Keep these
-restrictions enabled when a shop intentionally requires an exact custom variant.
+`require-name` and `require-lore` default to `false`, so the bundled spawner shop
+accepts existing native SmartSpawner items. Existing shop files are not overwritten
+on upgrade: if an older `plugins/Genius-Shop/shops/spawners.yml` sets these to
+`true`, remove them or set them to `false`, then run `/shop reload`. Enable them
+only when a shop intentionally requires an exact custom variant.
 
 ### Refund Recovery
 
@@ -488,7 +494,7 @@ node --test src/test/web/*.test.cjs
 mvn clean verify
 ```
 
-The current test build is `1.7.0-TB.26.10.07` and produces `target/Shop-1.7.0-TB.26.10.07-all.jar`, which bundles runtime dependencies, alongside the unshaded JAR. Install the `-all.jar` when building from source.
+Version 1.7.0 produces `target/Shop-1.7.0-all.jar`, which bundles runtime dependencies, alongside the unshaded JAR. Install the `-all.jar` when building from source.
 
 Default builds write artifacts to `target/` and do not require a local Minecraft server. To copy the shaded JAR to a development server, explicitly enable the `dev-server` profile and supply the destination:
 
