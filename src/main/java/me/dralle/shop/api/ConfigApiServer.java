@@ -10,6 +10,8 @@ import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import me.dralle.shop.ShopPlugin;
+import me.dralle.shop.config.ConfigurationDraftStore;
+import me.dralle.shop.config.ConfigurationDraftValidator;
 import me.dralle.shop.model.ShopData;
 import me.dralle.shop.model.ShopItem;
 import me.dralle.shop.util.YamlUtil;
@@ -27,14 +29,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.KeyStore;
 import java.security.SecureRandom;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.zip.GZIPOutputStream;
+import java.util.regex.Pattern;
+import java.util.regex.Matcher;
 
 public class ConfigApiServer {
     private final ShopPlugin plugin;
+    private final ConfigurationDraftStore drafts;
     private HttpServer server;
     private final int port;
     private final String apiKey;
@@ -109,6 +116,7 @@ public class ConfigApiServer {
             String keyStoreType
     ) {
         this.plugin = plugin;
+        this.drafts = new ConfigurationDraftStore(plugin.getDataFolder().toPath(), new ConfigurationDraftValidator(plugin)::validate);
         this.port = port;
         this.apiKey = apiKey;
         this.sslEnabled = sslEnabled;
@@ -235,7 +243,7 @@ public class ConfigApiServer {
                     // Handle API requests
                     exchange.getResponseHeaders().add("Access-Control-Allow-Origin", "*");
                     exchange.getResponseHeaders().add("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-                    exchange.getResponseHeaders().add("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Session-Token, Cache-Control, Pragma");
+                    exchange.getResponseHeaders().add("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Session-Token, X-Draft-Revision, X-File-Revision, Cache-Control, Pragma");
 
                     if (exchange.getRequestMethod().equalsIgnoreCase("OPTIONS")) {
                         exchange.sendResponseHeaders(204, -1);
@@ -371,12 +379,24 @@ public class ConfigApiServer {
                 return;
             }
 
+            EditorPermissions permissions = permissions(exchange);
+            if (!permissions.allows(path, method)) {
+                sendError(exchange, 403, "Forbidden", "Your editor permissions do not allow this operation");
+                return;
+            }
+            if (path.equals("/api/permissions")) {
+                sendJsonResponse(exchange, 200, permissions);
+                return;
+            }
+
             if (path.equals("/api/files")) {
                 if (method.equals("GET")) {
                     handleListFiles(exchange);
                 } else {
                     sendError(exchange, 405, "Method Not Allowed", "This endpoint only accepts GET requests");
                 }
+            } else if (path.equals("/api/draft/review") || path.equals("/api/draft/publish") || path.equals("/api/draft/discard")) {
+                handleDraftAction(exchange, path, method);
             } else if (path.startsWith("/api/file/")) {
                 String fileName = path.substring("/api/file/".length());
                 if (method.equals("GET")) {
@@ -416,6 +436,12 @@ public class ConfigApiServer {
                 } else {
                     sendError(exchange, 405, "Method Not Allowed", "This endpoint only accepts GET and POST requests");
                 }
+            } else if (path.equals("/api/sales-analytics")) {
+                if (method.equals("GET")) {
+                    handleGetSalesAnalytics(exchange);
+                } else {
+                    sendError(exchange, 405, "Method Not Allowed", "This endpoint only accepts GET requests");
+                }
             } else if (path.equals("/api/stock-analytics")) {
                 if (method.equals("GET")) {
                     handleGetStockAnalytics(exchange);
@@ -443,6 +469,29 @@ public class ConfigApiServer {
             } else {
                 sendError(exchange, 404, "Endpoint Not Found", "The requested API endpoint does not exist");
             }
+        } catch (RevisionedFileStore.Conflict e) {
+            Map<String, Object> details = new LinkedHashMap<>();
+            details.put("fileName", e.fileName());
+            details.put("revision", e.latest().revision());
+            details.put("content", e.latest().content());
+            if (e.fileName().equals("config.yml")) {
+                if (path.equals("/api/economy-safety")) {
+                    YamlConfiguration config = new YamlConfiguration();
+                    try {
+                        config.loadFromString(e.latest().content() == null ? "" : e.latest().content());
+                        details.put("content", GSON.toJson(getEconomySafetySettingsMap(config)));
+                    } catch (Exception ignored) { details.put("content", null); }
+                } else details.put("content", null);
+            }
+            sendError(exchange, 409, "Save Conflict", e.getMessage(), details);
+        } catch (RevisionedFileStore.RevisionRequired e) {
+            sendError(exchange, 428, "Revision Required", e.getMessage());
+        } catch (SecurityException e) {
+            sendError(exchange, 403, "Forbidden", e.getMessage());
+        } catch (ConcurrentModificationException e) {
+            sendError(exchange, 409, "Configuration Conflict", e.getMessage());
+        } catch (IllegalArgumentException e) {
+            sendError(exchange, 400, "Invalid Configuration", e.getMessage());
         } catch (Exception e) {
             me.dralle.shop.util.ConsoleLog.apiError(plugin, method + " " + path + " failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             plugin.debug("WebEditor API request exception (" + method + " " + path + "): " + e);
@@ -472,12 +521,11 @@ public class ConfigApiServer {
         }
 
         // Check admin permission
-        if (!player.hasPermission("geniusshop.admin") && !player.hasPermission("shop.admin") && !player.isOp()) {
+        if (!EditorPermissions.of(player).access()) {
             Map<String, Object> errorData = new HashMap<>();
             errorData.put("username", username);
-            errorData.put("requiredPermissions", new String[]{"geniusshop.admin", "shop.admin", "OP"});
-            sendError(exchange, 403, "Forbidden", "Player does not have admin permission to access the editor", errorData);
-            me.dralle.shop.util.ConsoleLog.apiWarn(plugin, "Login denied for '" + username + "': missing admin permission");
+            sendError(exchange, 403, "Forbidden", "Player does not have permission to access the editor", errorData);
+            me.dralle.shop.util.ConsoleLog.apiWarn(plugin, "Login denied for '" + username + "': missing editor permission");
             return;
         }
 
@@ -698,11 +746,10 @@ public class ConfigApiServer {
         }
 
         // Verify permission
-        if (!player.hasPermission("geniusshop.admin") && !player.hasPermission("shop.admin") && !player.isOp()) {
+        if (!EditorPermissions.of(player).access()) {
             Map<String, Object> errorData = new HashMap<>();
             errorData.put("username", tokenData.username);
-            errorData.put("requiredPermissions", new String[]{"geniusshop.admin", "shop.admin", "OP"});
-            sendError(exchange, 403, "Insufficient Permissions", "Your player no longer has admin permission to access the editor. You need one of: geniusshop.admin, shop.admin, or OP status", errorData);
+            sendError(exchange, 403, "Insufficient Permissions", "Your player no longer has permission to access the editor", errorData);
             autoLoginTokens.remove(token);
             return;
         }
@@ -787,7 +834,7 @@ public class ConfigApiServer {
             return false;
         }
 
-        if (!player.hasPermission("geniusshop.admin") && !player.hasPermission("shop.admin") && !player.isOp()) {
+        if (!EditorPermissions.of(player).access()) {
             sessions.remove(sessionToken);
             return false;
         }
@@ -841,42 +888,25 @@ public class ConfigApiServer {
     }
 
     private void handleListFiles(HttpExchange exchange) throws IOException {
+        synchronized (drafts) { handleListFilesSnapshot(exchange); }
+    }
+
+    private void handleListFilesSnapshot(HttpExchange exchange) throws IOException {
         Map<String, Object> response = new HashMap<>();
-        response.put("shops", new HashMap<String, String>());
-
-        ensureEditorFilesExist();
-
-        // List shop files
-        File shopsDir = new File(plugin.getDataFolder(), "shops");
-        if (shopsDir.exists() && shopsDir.isDirectory()) {
-            File[] shopFiles = shopsDir.listFiles((dir, name) -> name.endsWith(".yml"));
-            if (shopFiles != null) {
-                Map<String, String> shops = new HashMap<>();
-                for (File file : shopFiles) {
-                    String content = readFileSafely(file);
-                    if (content != null) {
-                        shops.put(file.getName(), content);
-                    }
-                }
-                response.put("shops", shops);
-            }
-        }
-
-        // Menu files
-        File menusDir = new File(plugin.getDataFolder(), "menus");
-        if (menusDir.exists() && menusDir.isDirectory()) {
-            putIfPresent(response, "mainMenu", new File(menusDir, "main-menu.yml"));
-            putIfPresent(response, "purchaseMenu", new File(menusDir, "purchase-menu.yml"));
-            putIfPresent(response, "sellMenu", new File(menusDir, "sell-menu.yml"));
-            putIfPresent(response, "guiSettings", new File(menusDir, "gui-settings.yml"));
-            putIfPresent(response, "bulkSellMenu", new File(menusDir, "bulk-sell-menu.yml"));
-        }
-
-        // discord.yml
-        putIfPresent(response, "discord", new File(plugin.getDataFolder(), "discord.yml"));
-        putIfPresent(response, "campaignsFile", new File(plugin.getDataFolder(), "campaigns.yml"));
-        putIfPresent(response, "commandsFile", new File(plugin.getDataFolder(), "commands.yml"));
-        putIfPresent(response, "customItemsFile", new File(plugin.getDataFolder(), "custom-items.yml"));
+        EditorPermissions permissions = permissions(exchange);
+        if (permissions.admin()) ensureEditorFilesExist();
+        ConfigurationDraftStore.Workspace snapshot = permissions.workspace() ? drafts.workspace(getSessionUsername(exchange)) : null;
+        Map<String, String> workspace = new TreeMap<>();
+        if (snapshot != null) snapshot.files().forEach((name, source) -> {
+            if (permissions.canReadFile(name)) workspace.put(name, source);
+        });
+        response.put("permissions", permissions);
+        response.put("readOnlyFiles", workspace.entrySet().stream()
+                .filter(entry -> !permissions.canWriteContent(entry.getKey(), entry.getValue(), entry.getValue()))
+                .map(Map.Entry::getKey).toList());
+        Map<String, String> revisions = new TreeMap<>();
+        workspace.forEach((name, content) -> revisions.put(name, RevisionedFileStore.snapshot(content).revision()));
+        response.put("revisions", revisions);
 
         // Sanitized price format config for web preview (no sensitive config values exposed).
         Map<String, Object> priceFormat = new HashMap<>();
@@ -887,7 +917,29 @@ public class ConfigApiServer {
         grouped.put("maxDecimals", plugin.getConfig().getInt("price-format.grouped.max-decimals", 2));
         priceFormat.put("grouped", grouped);
         response.put("priceFormat", priceFormat);
-        response.put("economySafety", getEconomySafetySettingsMap());
+        if (permissions.admin()) response.put("economySafety", getEconomySafetySettingsMap(draftConfig(workspace)));
+        Map<String, String> draftShops = new TreeMap<>();
+        workspace.forEach((name, content) -> { if (name.startsWith("shops/")) draftShops.put(name.substring(6), content); });
+        response.put("shops", draftShops);
+        Map<String, String> menuKeys = Map.of("mainMenu", "menus/main-menu.yml", "purchaseMenu", "menus/purchase-menu.yml",
+                "sellMenu", "menus/sell-menu.yml", "guiSettings", "menus/gui-settings.yml", "bulkSellMenu", "menus/bulk-sell-menu.yml",
+                "discord", "discord.yml", "campaignsFile", "campaigns.yml", "commandsFile", "commands.yml", "customItemsFile", "custom-items.yml");
+        menuKeys.forEach((key, name) -> { response.remove(key); if (workspace.containsKey(name)) response.put(key, workspace.get(name)); });
+        if (snapshot != null && permissions.sections().get("shop").view() && !workspace.containsKey("menus/gui-settings.yml")) {
+            YamlConfiguration source = new YamlConfiguration();
+            YamlConfiguration preview = new YamlConfiguration();
+            try {
+                source.loadFromString(snapshot.files().getOrDefault("menus/gui-settings.yml", ""));
+                for (String path : List.of("gui.layout", "gui.search-button", "gui.favorites-button", "gui.recent-button",
+                        "gui.prev-button", "gui.back-button", "gui.next-button", "gui.item-lore")) {
+                    if (source.contains(path)) preview.set(path, source.get(path));
+                }
+                response.put("guiPreview", preview.saveToString());
+            } catch (org.bukkit.configuration.InvalidConfigurationException exception) {
+                throw new IOException("Unable to load GUI preview settings", exception);
+            }
+        }
+        if (snapshot != null) response.put("draft", snapshot.draft());
 
         // Add server info
         Map<String, Object> serverInfo = new HashMap<>();
@@ -962,19 +1014,122 @@ public class ConfigApiServer {
         }
         java.util.Collections.sort(materials);
         serverInfo.put("materials", materials);
-        response.put("commandCatalog", buildCommandCatalog());
+        response.put("commandCatalog", buildCommandCatalog(permissions.commands() && snapshot != null ? snapshot.files() : workspace));
         
         response.put("serverInfo", serverInfo);
 
         sendJsonResponse(exchange, 200, response);
     }
 
+    private YamlConfiguration draftConfig(Map<String, String> workspace) throws IOException {
+        YamlConfiguration config = new YamlConfiguration();
+        try { config.loadFromString(workspace.getOrDefault("config.yml", "")); }
+        catch (Exception e) { throw new IOException("Draft config.yml is invalid", e); }
+        return config;
+    }
+
+    private void handleDraftAction(HttpExchange exchange, String path, String method) throws Exception {
+        String user = getSessionUsername(exchange);
+        if (path.equals("/api/draft/review") && method.equals("GET")) {
+            ConfigurationDraftStore.Review review = drafts.review(user);
+            EditorPermissions permissions = permissions(exchange);
+            for (var change : review.changes()) {
+                if (!permissions.canReadFile(change.file())) throw new SecurityException("This draft includes restricted files. Ask an administrator or discard the draft.");
+            }
+            if (!permissions.admin() && !review.errors().isEmpty()) {
+                review = new ConfigurationDraftStore.Review(review.token(), review.draft(), review.changes(),
+                        List.of("Configuration validation failed. Ask an administrator to inspect the server configuration."));
+            }
+            sendJsonResponse(exchange, 200, review);
+            return;
+        }
+        if (!method.equals("POST")) {
+            sendError(exchange, 405, "Method Not Allowed", "Use GET for review and POST for publish or discard");
+            return;
+        }
+        if (path.equals("/api/draft/discard")) {
+            String expected = exchange.getRequestHeaders().getFirst("X-Draft-Revision");
+            if (expected == null) throw new IllegalArgumentException("Draft revision is required to discard");
+            sendJsonResponse(exchange, 200, Map.of("success", true, "draft", drafts.discard(user, expected)));
+            return;
+        }
+        if (!path.equals("/api/draft/publish")) {
+            sendError(exchange, 405, "Method Not Allowed", "Review only accepts GET");
+            return;
+        }
+        JsonObject request = parseJsonObject(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        String token = request != null && request.has("token") ? request.get("token").getAsString() : null;
+        ConfigurationDraftStore.Review published;
+        try {
+            // Install all files and reload in one server task, so no gameplay tick observes half a publish.
+            published = plugin.getServer().getScheduler().callSyncMethod(plugin,
+                    () -> {
+                        synchronized (drafts) {
+                            // Permission revocation and command-bearing changes must not bypass the final publish guard.
+                            if (!validateSession(exchange)) throw new SecurityException("Your editor session is no longer authorized");
+                            EditorPermissions permissions = permissions(exchange);
+                            if (!permissions.publish()) throw new SecurityException("Publishing requires geniusshop.editor.publish");
+                            ConfigurationDraftStore.Review currentReview = drafts.review(user);
+                            for (var change : currentReview.changes()) {
+                                requireFileWrite(permissions, change.file(), change.before(), change.after());
+                            }
+                            if (!permissions.admin() && !currentReview.errors().isEmpty()) {
+                                throw new IllegalArgumentException("Configuration validation failed. Ask an administrator to inspect the server configuration.");
+                            }
+                            return drafts.publish(user, token, plugin::reloadPublishedConfiguration);
+                        }
+                    }).get();
+        } catch (java.util.concurrent.ExecutionException e) {
+            if (e.getCause() instanceof Exception cause) {
+                if (cause instanceof SecurityException || cause instanceof ConcurrentModificationException || cause instanceof IllegalArgumentException) throw cause;
+                sendError(exchange, 500, "Publish Failed", cause.getMessage());
+                return;
+            }
+            throw e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Publish response interrupted. Reload to check its status before retrying.", e);
+        }
+        for (ConfigurationDraftStore.Change change : published.changes()) {
+            try { appendActivityEntry(change.kind().equals("added") ? "created" : change.kind().equals("deleted") ? "deleted" : "updated",
+                    "file", user, change.file(), change.before(), change.after(), Map.of("publishedTogether", true)); }
+            catch (Exception e) { me.dralle.shop.util.ConsoleLog.apiWarn(plugin, "Published configuration, but activity logging failed: " + e.getMessage()); }
+        }
+        sendJsonResponse(exchange, 200, Map.of("success", true, "draft", drafts.status(user)));
+    }
+
     private void handleGetEconomySafety(HttpExchange exchange) throws IOException {
-        sendJsonResponse(exchange, 200, getEconomySafetySettingsMap());
+        var workspace = drafts.workspace(getSessionUsername(exchange));
+        var response = getEconomySafetySettingsMap(draftConfig(workspace.files()));
+        response.put("revision", RevisionedFileStore.snapshot(workspace.files().get("config.yml")).revision());
+        response.put("draft", workspace.draft());
+        sendJsonResponse(exchange, 200, response);
     }
 
     private void handleGetStockAnalytics(HttpExchange exchange) throws IOException {
         sendJsonResponse(exchange, 200, getStockAnalyticsMap());
+    }
+
+    private void handleGetSalesAnalytics(HttpExchange exchange) throws IOException {
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        me.dralle.shop.data.SalesAnalytics.Filter filter;
+        try {
+            filter = me.dralle.shop.data.SalesAnalytics.Filter.parse(exchange.getRequestURI().getRawQuery(), java.time.Clock.systemUTC());
+        } catch (IllegalArgumentException failure) {
+            sendError(exchange, 400, "Invalid analytics filters", failure.getMessage());
+            return;
+        }
+        var ledger = plugin.getTransactionLedger();
+        if (ledger == null) {
+            sendError(exchange, 503, "Ledger unavailable", "The transaction ledger is not available.");
+            return;
+        }
+        try {
+            sendJsonResponse(exchange, 200, ledger.analytics(filter));
+        } catch (java.sql.SQLException failure) {
+            plugin.getLogger().log(java.util.logging.Level.WARNING, "Unable to read sales analytics", failure);
+            sendError(exchange, 500, "Analytics unavailable", "Unable to read the transaction ledger.");
+        }
     }
 
     private void handleGetDatabase(HttpExchange exchange) throws IOException {
@@ -1103,7 +1258,9 @@ public class ConfigApiServer {
             return;
         }
 
-        FileConfiguration cfg = plugin.getConfig();
+        Map<String, String> workspace = drafts.files(getSessionUsername(exchange));
+        FileConfiguration cfg = draftConfig(workspace);
+        String before = cfg.saveToString();
         setBooleanIfPresent(cfg, src, "enabled", "economy-safety.enabled");
         setDoubleIfPresent(cfg, src, "maxTransactionValue", "economy-safety.max-transaction-value");
         setDoubleIfPresent(cfg, src, "maxUnitPrice", "economy-safety.max-unit-price");
@@ -1126,14 +1283,15 @@ public class ConfigApiServer {
         setStringIfPresent(cfg, src, "adminNotifyPermission", "economy-safety.admin-alerts.notify-permission");
         setLongIfPresent(cfg, src, "adminAlertRateLimitMs", "economy-safety.admin-alerts.rate-limit-ms");
 
-        plugin.saveConfig();
-        plugin.reloadPlugin();
-        sendJsonResponse(exchange, 200, Map.of("success", true, "economySafety", getEconomySafetySettingsMap()));
+        String updated = cfg.saveToString();
+        String savedContent = updated.equals(before) ? workspace.getOrDefault("config.yml", "") : updated;
+        ConfigurationDraftStore.Status status = saveDraftFile(exchange, "config.yml", savedContent);
+        sendJsonResponse(exchange, 200, Map.of("success", true, "economySafety", getEconomySafetySettingsMap(cfg),
+                "draft", status, "revision", RevisionedFileStore.snapshot(savedContent).revision()));
     }
 
-    private Map<String, Object> getEconomySafetySettingsMap() {
+    private Map<String, Object> getEconomySafetySettingsMap(FileConfiguration cfg) {
         Map<String, Object> out = new HashMap<>();
-        FileConfiguration cfg = plugin.getConfig();
         out.put("enabled", cfg.getBoolean("economy-safety.enabled", true));
         out.put("maxTransactionValue", cfg.getDouble("economy-safety.max-transaction-value", 0D));
         out.put("maxUnitPrice", cfg.getDouble("economy-safety.max-unit-price", 0D));
@@ -1350,53 +1508,55 @@ public class ConfigApiServer {
         }
     }
 
-    private void putIfPresent(Map<String, Object> response, String key, File file) {
-        String content = readFileSafely(file);
-        if (content != null) {
-            response.put(key, content);
-        }
-    }
-
-    private Map<String, Object> buildCommandCatalog() {
+    private Map<String, Object> buildCommandCatalog(Map<String, String> workspace) {
         Map<String, Object> catalog = new LinkedHashMap<>();
-        if (plugin.getShopManager() == null) return catalog;
-        for (String shopKey : plugin.getShopManager().getShopKeys()) {
-            ShopData shop = plugin.getShopManager().getShop(shopKey);
-            if (shop == null) continue;
-            List<Map<String, Object>> items = new ArrayList<>();
-            for (ShopItem item : shop.getItems()) {
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("key", item.getUniqueKey());
-                row.put("material", item.getMaterial().name());
-                row.put("name", item.getName() != null ? item.getName() : item.getMaterial().name());
-                row.put("slot", item.getSlot());
-                row.put("canBuy", item.getPrice() > 0D);
-                row.put("canSell", item.getSellPrice() != null && item.getSellPrice() > 0D);
-                items.add(row);
+        Map<String, YamlConfiguration> shops = new TreeMap<>();
+        try {
+            for (var entry : workspace.entrySet()) {
+                if (!entry.getKey().startsWith("shops/")) continue;
+                YamlConfiguration yaml = new YamlConfiguration();
+                yaml.loadFromString(entry.getValue());
+                shops.put(entry.getKey().substring(6, entry.getKey().length() - 4), yaml);
             }
-            Map<String, Object> shopRow = new LinkedHashMap<>();
-            shopRow.put("name", shop.getGuiName());
-            shopRow.put("availableTimes", shop.getAvailableTimes());
-            shopRow.put("items", items);
-            catalog.put(shopKey, shopRow);
+            YamlConfiguration campaigns = new YamlConfiguration();
+            campaigns.loadFromString(workspace.getOrDefault("campaigns.yml", ""));
+            me.dralle.shop.ShopManager proposed = new me.dralle.shop.ShopManager(plugin, shops, campaigns);
+            for (String shopKey : proposed.getShopKeys()) {
+                ShopData shop = proposed.getShop(shopKey);
+                if (shop == null) continue;
+                List<Map<String, Object>> items = new ArrayList<>();
+                for (ShopItem item : shop.getItems()) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("key", item.getUniqueKey());
+                    row.put("material", item.getMaterial().name());
+                    row.put("name", item.getName() != null ? item.getName() : item.getMaterial().name());
+                    row.put("slot", item.getSlot());
+                    row.put("canBuy", item.getPrice() > 0D);
+                    row.put("canSell", item.getSellPrice() != null && item.getSellPrice() > 0D);
+                    items.add(row);
+                }
+                Map<String, Object> shopRow = new LinkedHashMap<>();
+                shopRow.put("name", shop.getGuiName());
+                shopRow.put("availableTimes", shop.getAvailableTimes());
+                shopRow.put("items", items);
+                catalog.put(shopKey, shopRow);
+            }
+        } catch (Exception e) {
+            // A partially edited draft must still be loadable; publication reports its validation errors.
+            plugin.debug("Draft command catalog is incomplete: " + e.getMessage());
         }
         return catalog;
     }
 
     private void handleGetFile(HttpExchange exchange, String fileName) throws IOException {
-        File file = resolveFile(fileName);
-
-        if (file == null || !file.exists()) {
-            Map<String, Object> errorData = new HashMap<>();
-            errorData.put("fileName", fileName);
-            errorData.put("reason", file == null ? "Invalid file path" : "File does not exist");
-            sendError(exchange, 404, "File Not Found", "The requested configuration file could not be found or is not accessible", errorData);
+        String content = drafts.files(getSessionUsername(exchange)).get(fileName);
+        if (!ConfigurationDraftStore.allowed(fileName) || content == null) {
+            sendError(exchange, 404, "File Not Found", "The requested file is not in this draft workspace");
             return;
         }
-
-        String content = Files.readString(file.toPath(), StandardCharsets.UTF_8);
         Map<String, String> response = new HashMap<>();
         response.put("content", content);
+        response.put("revision", RevisionedFileStore.snapshot(content).revision());
         sendJsonResponse(exchange, 200, response);
     }
 
@@ -1420,6 +1580,10 @@ public class ConfigApiServer {
             errorData.put("fileName", fileName);
             sendError(exchange, 400, "Missing Content", "The request body must include a 'content' field with the file data to save", errorData);
             return;
+        }
+
+        synchronized (drafts) {
+            requireFileWrite(permissions(exchange), fileName, drafts.files(getSessionUsername(exchange)).get(fileName), fileContent);
         }
 
         // Validate YAML
@@ -1453,94 +1617,18 @@ public class ConfigApiServer {
             }
         }
 
-        // Create parent directories if needed
-        if (!file.getParentFile().exists()) {
-            boolean created = file.getParentFile().mkdirs();
-            if (!created) {
-                me.dralle.shop.util.ConsoleLog.apiWarn(plugin, "Failed to create directory: " + file.getParentFile());
-            }
-        }
-
-        String previousContent = readFileSafely(file);
-
-        // Save file
-        if (fileName.equals("commands.yml") && plugin.getCustomCommandRepository() != null) {
-            plugin.getCustomCommandRepository().saveValidated(fileContent);
-            plugin.reloadCustomCommands();
-        } else {
-            Files.writeString(file.toPath(), fileContent, StandardCharsets.UTF_8);
-        }
-
-        String username = getSessionUsername(exchange);
-        boolean existedBefore = previousContent != null;
-        if (!existedBefore) {
-            appendActivityEntry("created", "file", username, fileName, null, fileContent, null);
-        } else if (!previousContent.equals(fileContent)) {
-            appendActivityEntry("updated", "file", username, fileName, previousContent, fileContent, null);
-        }
-
-        // Reload plugin configuration
-        plugin.reloadPlugin();
-        
-        sendResponse(exchange, 200, "{\"success\": true}");
+        ConfigurationDraftStore.Status status = saveDraftFile(exchange, fileName, fileContent);
+        sendJsonResponse(exchange, 200, Map.of("success", true, "draft", status,
+                "revision", RevisionedFileStore.snapshot(fileContent).revision()));
     }
 
     private void handleDeleteFile(HttpExchange exchange, String fileName) throws IOException {
-        File file = resolveFile(fileName);
-
-        if (file == null) {
-            Map<String, Object> errorData = new HashMap<>();
-            errorData.put("fileName", fileName);
-            sendError(exchange, 400, "Invalid File Name", "The specified file name is invalid or contains illegal characters. File paths cannot contain '..' or reference files outside the allowed directories", errorData);
+        if (!fileName.startsWith("shops/")) {
+            sendError(exchange, 403, "Deletion Forbidden", "Only shop files can be deleted");
             return;
         }
-
-        // Don't allow deletion of main config files or menu files
-        if (fileName.equals("discord.yml") || fileName.equals("config.yml") ||
-            fileName.startsWith("menus/")) {
-            Map<String, Object> errorData = new HashMap<>();
-            errorData.put("fileName", fileName);
-            errorData.put("fileType", "protected");
-            sendError(exchange, 403, "Deletion Forbidden", "This file is a core configuration file and cannot be deleted through the API. Protected files include: config.yml, discord.yml, and all menu files", errorData);
-            return;
-        }
-
-        if (!file.exists()) {
-            Map<String, Object> errorData = new HashMap<>();
-            errorData.put("fileName", fileName);
-            sendError(exchange, 404, "File Not Found", "The file you are trying to delete does not exist on the server", errorData);
-            return;
-        }
-
-        String previousContent = readFileSafely(file);
-
-        // Delete the file
-        try {
-            boolean deleted = file.delete();
-            if (!deleted) {
-                Map<String, Object> errorData = new HashMap<>();
-                errorData.put("fileName", fileName);
-                errorData.put("filePath", file.getAbsolutePath());
-                sendError(exchange, 500, "Deletion Failed", "The file could not be deleted. It may be locked by another process or the server may not have sufficient permissions", errorData);
-                return;
-            }
-
-            // Get session info for logging
-            String username = getSessionUsername(exchange);
-
-            me.dralle.shop.util.ConsoleLog.apiInfo(plugin, "Admin '" + username + "' deleted '" + fileName + "'");
-            appendActivityEntry("deleted", "file", username, fileName, previousContent, null, null);
-
-            sendResponse(exchange, 200, "{\"success\": true}");
-        } catch (Exception e) {
-            me.dralle.shop.util.ConsoleLog.apiError(plugin, "Delete failed for '" + fileName + "': " + e.getMessage());
-            plugin.debug("WebEditor API delete exception: " + e);
-            Map<String, Object> errorData = new HashMap<>();
-            errorData.put("fileName", fileName);
-            errorData.put("exception", e.getClass().getSimpleName());
-            errorData.put("exceptionMessage", e.getMessage());
-            sendError(exchange, 500, "Deletion Error", "An unexpected error occurred while attempting to delete the file", errorData);
-        }
+        ConfigurationDraftStore.Status status = saveDraftFile(exchange, fileName, null);
+        sendJsonResponse(exchange, 200, Map.of("success", true, "draft", status, "revision", RevisionedFileStore.MISSING));
     }
 
     private void handleGetActivityLog(HttpExchange exchange) throws IOException {
@@ -1661,42 +1749,21 @@ public class ConfigApiServer {
             return;
         }
 
-        String currentContent = readFileSafely(file);
-        String restoredContent = null;
-        boolean changed = false;
-
-        if (action.equals("created")) {
-            if (file.exists()) {
-                changed = file.delete();
-            }
-        } else {
-            String beforeContent = extractSnapshotContent(entry.get("beforeData"));
-            if (beforeContent == null) {
-                sendError(exchange, 400, "Rollback Failed", "Rollback entry has no restorable previous content");
-                return;
-            }
-            File parent = file.getParentFile();
-            if (parent != null && !parent.exists()) {
-                parent.mkdirs();
-            }
-            Files.writeString(file.toPath(), beforeContent, StandardCharsets.UTF_8);
-            restoredContent = beforeContent;
-            changed = true;
-        }
-
-        if (!changed) {
-            sendJsonResponse(exchange, 200, Map.of("success", true, "changed", false));
+        String restoredContent = action.equals("created") ? null : extractSnapshotContent(entry.get("beforeData"));
+        if (!action.equals("created") && restoredContent == null) {
+            sendError(exchange, 400, "Rollback Failed", "Rollback entry has no restorable previous content");
             return;
         }
+        ConfigurationDraftStore.Status status = saveDraftFile(exchange, fileName, restoredContent);
+        sendJsonResponse(exchange, 200, Map.of("success", true, "changed", true, "draft", status,
+                "revision", RevisionedFileStore.snapshot(restoredContent).revision()));
+    }
 
-        plugin.reloadPlugin();
-
-        String username = getSessionUsername(exchange);
-        Map<String, Object> extra = new HashMap<>();
-        extra.put("rolledBackEntryId", id);
-        appendActivityEntry("rollback", "file", username, fileName, currentContent, restoredContent, extra);
-
-        sendJsonResponse(exchange, 200, Map.of("success", true, "changed", true));
+    private ConfigurationDraftStore.Status saveDraftFile(HttpExchange exchange, String name, String content) throws IOException {
+        synchronized (drafts) {
+            requireFileWrite(permissions(exchange), name, drafts.files(getSessionUsername(exchange)).get(name), content);
+            return drafts.saveFile(getSessionUsername(exchange), name, content, exchange.getRequestHeaders().getFirst("X-File-Revision"));
+        }
     }
 
     private void handleClearActivityLog(HttpExchange exchange) throws IOException {
@@ -1770,8 +1837,18 @@ public class ConfigApiServer {
 
     private String getSessionUsername(HttpExchange exchange) {
         String sessionToken = exchange.getRequestHeaders().getFirst("X-Session-Token");
-        SessionData session = sessions.get(sessionToken);
+        SessionData session = sessionToken == null ? null : sessions.get(sessionToken);
         return session != null ? session.username : "unknown";
+    }
+
+    private EditorPermissions permissions(HttpExchange exchange) {
+        return EditorPermissions.of(getPlayerByName(getSessionUsername(exchange)));
+    }
+
+    private static void requireFileWrite(EditorPermissions permissions, String file, String before, String after) {
+        if (!permissions.canWriteContent(file, before, after)) {
+            throw new SecurityException("You cannot modify " + file + ". Command-bearing files also require geniusshop.editor.commands; sensitive configuration requires full admin access.");
+        }
     }
 
     private File getActivityLogFile() {
@@ -2027,25 +2104,64 @@ public class ConfigApiServer {
         sendJsonResponse(exchange, statusCode, errorResponse);
     }
 
+    private static final Pattern WEB_ASSET_REFERENCE = Pattern.compile(
+            "(\\b(?:src|href)=\")([A-Za-z0-9_./-]+\\.(?:css|js))(?:\\?[^\"<>]*)?(\")");
+
+    private byte[] readWebAsset(String filename) throws IOException {
+        try (InputStream bundled = plugin.getResource("web/" + filename)) {
+            if (bundled != null) return bundled.readAllBytes();
+        }
+        File fallback = new File(plugin.getDataFolder(), "web/" + filename);
+        return fallback.isFile() ? Files.readAllBytes(fallback.toPath()) : null;
+    }
+
+    private static String assetHash(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 is unavailable", impossible);
+        }
+    }
+
+    private String versionWebAssets(String html) throws IOException {
+        Matcher references = WEB_ASSET_REFERENCE.matcher(html);
+        StringBuilder result = new StringBuilder();
+        Map<String, String> versions = new HashMap<>();
+        while (references.find()) {
+            String path = references.group(2);
+            if (path.contains("..")) continue;
+            String version = versions.get(path);
+            if (version == null) {
+                byte[] asset = readWebAsset(path);
+                if (asset == null) continue;
+                version = assetHash(asset);
+                versions.put(path, version);
+            }
+            references.appendReplacement(result, Matcher.quoteReplacement(
+                    references.group(1) + path + "?v=" + version + references.group(3)));
+        }
+        references.appendTail(result);
+        return result.toString();
+    }
+
+    private static boolean matchesAssetTag(String requested, String tag) {
+        if (requested == null) return false;
+        return Arrays.stream(requested.split(",")).map(String::trim)
+                .anyMatch(value -> value.equals("*") || value.replaceFirst("^W/", "").equals(tag.replaceFirst("^W/", "")));
+    }
+
     private void serveWebFile(HttpExchange exchange, String filename) throws IOException {
         if (filename.contains("..") || filename.contains("//") || filename.startsWith("/") || filename.startsWith("\\")) {
             sendError(exchange, 400, "Invalid Path", "The requested path contains illegal characters");
             return;
         }
         try {
-            // Try to load from plugin resources
-            InputStream resourceStream = plugin.getResource("web/" + filename);
-
-            if (resourceStream == null) {
-                // Fall back to file in plugin data folder
-                File webFile = new File(plugin.getDataFolder(), "web/" + filename);
-                if (!webFile.exists()) {
-                    Map<String, Object> errorData = new HashMap<>();
-                    errorData.put("filename", filename);
-                    sendError(exchange, 404, "File Not Found", "The requested web file does not exist in resources or data folder", errorData);
-                    return;
-                }
-                resourceStream = new FileInputStream(webFile);
+            byte[] bytes = readWebAsset(filename);
+            if (bytes == null) {
+                Map<String, Object> errorData = new HashMap<>();
+                errorData.put("filename", filename);
+                sendError(exchange, 404, "File Not Found", "The requested web file does not exist in resources or data folder", errorData);
+                return;
             }
 
             // Determine content type and if file is binary
@@ -2067,27 +2183,24 @@ public class ConfigApiServer {
                 contentType = "application/javascript; charset=UTF-8";
             }
 
-            byte[] bytes;
-
-            if (isBinary) {
-                // Read binary content directly
-                bytes = resourceStream.readAllBytes();
-                resourceStream.close();
-
-                // Send response with long caching for static images
-                exchange.getResponseHeaders().add("Content-Type", contentType);
-                exchange.getResponseHeaders().add("Cache-Control", "public, max-age=86400"); // 24 hours
-            } else {
-                // Read text content and process
-                String content = new String(resourceStream.readAllBytes(), StandardCharsets.UTF_8);
-                resourceStream.close();
-
-                exchange.getResponseHeaders().add("Content-Type", contentType);
-                exchange.getResponseHeaders().add("Cache-Control", "no-cache, no-store, must-revalidate");
-                exchange.getResponseHeaders().add("Pragma", "no-cache");
-                exchange.getResponseHeaders().add("Expires", "0");
-
-                bytes = content.getBytes(StandardCharsets.UTF_8);
+            boolean html = filename.endsWith(".html");
+            if (html) {
+                bytes = versionWebAssets(new String(bytes, StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8);
+            }
+            String hash = assetHash(bytes);
+            String tag = "W/\"" + hash + "\"";
+            String query = exchange.getRequestURI().getRawQuery();
+            boolean versioned = query != null && Arrays.asList(query.split("&")).contains("v=" + hash);
+            exchange.getResponseHeaders().set("Content-Type", contentType);
+            exchange.getResponseHeaders().set("Cache-Control", html ? "no-cache"
+                    : versioned ? "public, max-age=31536000, immutable"
+                    : isBinary ? "public, max-age=86400" : "no-cache");
+            exchange.getResponseHeaders().set("ETag", tag);
+            exchange.getResponseHeaders().set("Vary", "Accept-Encoding");
+            if (matchesAssetTag(exchange.getRequestHeaders().getFirst("If-None-Match"), tag)) {
+                exchange.sendResponseHeaders(304, -1);
+                exchange.close();
+                return;
             }
 
             // Check if client accepts gzip compression
@@ -2102,6 +2215,12 @@ public class ConfigApiServer {
                 exchange.getResponseHeaders().add("Content-Encoding", "gzip");
             }
 
+            if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+                exchange.getResponseHeaders().set("Content-Length", String.valueOf(bytes.length));
+                exchange.sendResponseHeaders(200, -1);
+                exchange.close();
+                return;
+            }
             exchange.sendResponseHeaders(200, bytes.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(bytes);
@@ -2134,4 +2253,3 @@ public class ConfigApiServer {
         return player;
     }
 }
-

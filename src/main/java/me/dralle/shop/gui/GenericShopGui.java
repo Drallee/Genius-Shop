@@ -32,10 +32,16 @@ public class GenericShopGui implements Listener {
     public static class GenericShopHolder extends MenuInventoryHolder {
         private final String shopKey;
         private final int page;
+        private final ShopLayout layout;
 
         public GenericShopHolder(String shopKey, int page) {
+            this(shopKey, page, null);
+        }
+
+        public GenericShopHolder(String shopKey, int page, ShopLayout layout) {
             this.shopKey = shopKey;
             this.page = page;
+            this.layout = layout;
         }
 
         public String getShopKey() { return shopKey; }
@@ -73,7 +79,7 @@ public class GenericShopGui implements Listener {
     /**
      * Open a shop page for a player.
      */
-    private ItemStack createGuiItem(Player viewer, ShopItem si, String shopKey, String availableTimesStr, String currency, ShopData shop) {
+    ItemStack createGuiItem(Player viewer, ShopItem si, String shopKey, String availableTimesStr, String currency, ShopData shop) {
         List<String> lore = new ArrayList<>();
         List<String> format = plugin.getMenuManager().getGuiSettingsConfig().getStringList("gui.item-lore.lore-format");
 
@@ -163,6 +169,7 @@ public class GenericShopGui implements Listener {
             }
         }
 
+        if (plugin.getItemDiscovery() != null) lore.add(plugin.getItemDiscovery().text("favorite-hint"));
         ItemStack item = ShopItemUtil.deserializeItemStack(si.getItemStackData());
         if (item != null) {
             item = item.clone();
@@ -293,6 +300,10 @@ public class GenericShopGui implements Listener {
     }
 
     private void handleShopItemAction(Player player, ShopItem item, String shopKey, int page, ClickType clickType) {
+        if (clickType == ClickType.SHIFT_RIGHT && plugin.getItemDiscovery() != null) {
+            plugin.getItemDiscovery().toggleFavorite(player, me.dralle.shop.discovery.ItemReference.of(shopKey, item));
+            return;
+        }
         if (item.getPermission() != null && !item.getPermission().isEmpty()) {
             if (!player.hasPermission(item.getPermission())) {
                 player.sendMessage(plugin.getMessages().getMessage("no-permission"));
@@ -300,7 +311,7 @@ public class GenericShopGui implements Listener {
             }
         }
 
-        if (!ShopTimeUtil.isShopAvailable(item.getAvailableTimes())) {
+        if (!ShopTimeUtil.isShopAvailable(item.getAvailableTimes(), plugin)) {
             String available = ShopTimeUtil.formatAvailableTimes(item.getAvailableTimes(), plugin);
             player.sendMessage(plugin.getMessages().getMessage("shop-not-available")
                     .replace("%shop%", item.getName() != null ? ShopItemUtil.color(item.getName()) : item.getMaterial().name())
@@ -363,7 +374,7 @@ public class GenericShopGui implements Listener {
         }
 
         // Time restriction check
-        if (!bypassShopAccess && !ShopTimeUtil.isShopAvailable(shop.getAvailableTimes())) {
+        if (!bypassShopAccess && !ShopTimeUtil.isShopAvailable(shop.getAvailableTimes(), plugin)) {
             String availableTimes = ShopTimeUtil.formatAvailableTimes(shop.getAvailableTimes(), plugin);
             plugin.debug("Shop " + shopKey + " not available. Restrictions: " + shop.getAvailableTimes());
             player.sendMessage(
@@ -382,13 +393,9 @@ public class GenericShopGui implements Listener {
         plugin.shopsOpened++;
         plugin.incrementShopPopularity(shopKey);
 
-        int configuredRows = shop.getRows();
-        int usableRows = Math.max(configuredRows, 1);
-        int totalRows = usableRows + 1;
-        if (totalRows > 6) totalRows = 6;
-
-        int totalSlots = totalRows * 9;
-        int usableSlots = Math.min(usableRows * 9, 45);
+        ShopLayout layout = layout(shop);
+        int totalSlots = layout.size();
+        int usableSlots = layout.capacity();
 
         List<ShopItem> allItems = shop.getItems();
         if (allItems == null || allItems.isEmpty()) {
@@ -403,7 +410,8 @@ public class GenericShopGui implements Listener {
         if (page > totalPages) page = totalPages;
 
         String title = me.dralle.shop.util.BedrockUtil.formatTitle(player, ShopItemUtil.color(shop.getGuiName() + " &7(" + page + "/" + totalPages + ")"));
-        Inventory inv = new GenericShopHolder(shopKey, page).createInventory(totalSlots, title);
+        Inventory inv = new GenericShopHolder(shopKey, page, layout).createInventory(totalSlots, title);
+        layout.fill(plugin, inv);
 
         String currency = plugin.getCurrencySymbol();
         String availableTimesStr = ShopTimeUtil.formatAvailableTimes(shop.getAvailableTimes(), plugin);
@@ -423,53 +431,14 @@ public class GenericShopGui implements Listener {
             ItemConditionUtil.ConditionResult condition = ItemConditionUtil.check(plugin, player, si);
             if (!condition.allowed()) continue;
 
-            inv.setItem(absoluteSlot - start, createGuiItem(player, si, shopKey, availableTimesStr, currency, shop));
+            inv.setItem(layout.contentSlots().get(absoluteSlot - start), createGuiItem(player, si, shopKey, availableTimesStr, currency, shop));
         }
 
         for (VariantGroupData group : variantGroupsBySlot.values()) {
-            inv.setItem(group.slot - start, createVariantGroupIcon(player, shop, shopKey, availableTimesStr, currency, group));
+            inv.setItem(layout.contentSlots().get(group.slot - start), createVariantGroupIcon(player, shop, shopKey, availableTimesStr, currency, group));
         }
 
-        // Navigation slots
-        int nav = totalSlots - 9;
-        int prev = nav + 3;
-        int back = nav + 4;
-        int next = nav + 5;    
-
-        FileConfiguration guiConfig = plugin.getMenuManager().getGuiSettingsConfig();
-
-// Botón Back
-String backMaterialStr = guiConfig.getString("gui.back-button.material", "ENDER_CHEST");
-String backName = plugin.getMessages().resolveConfigString(guiConfig, "gui.back-button.name", "&9Back");
-List<String> backLore = plugin.getMessages().resolveConfigStringList(guiConfig, "gui.back-button.lore");
-
-Material backMaterial = Material.matchMaterial(backMaterialStr.toUpperCase());
-if (backMaterial == null) backMaterial = Material.ENDER_CHEST;
-
-inv.setItem(back, ShopItemUtil.create(backMaterial, 1, backName, backLore));
-
-if (page > 1) {
-    String prevMaterialStr = guiConfig.getString("gui.prev-button.material", "GRAY_DYE");
-    String prevName = plugin.getMessages().resolveConfigString(guiConfig, "gui.prev-button.name", "&e<- Previous");
-    List<String> prevLore = plugin.getMessages().resolveConfigStringList(guiConfig, "gui.prev-button.lore");
-
-    Material prevMaterial = Material.matchMaterial(prevMaterialStr.toUpperCase());
-    if (prevMaterial == null) prevMaterial = Material.GRAY_DYE;
-
-    inv.setItem(prev, ShopItemUtil.create(prevMaterial, 1, prevName, prevLore));
-}
-
-if (page < totalPages) {
-    String nextMaterialStr = guiConfig.getString("gui.next-button.material", "LIME_DYE");
-    String nextName = plugin.getMessages().resolveConfigString(guiConfig, "gui.next-button.name", "&eNext ->");
-    List<String> nextLore = plugin.getMessages().resolveConfigStringList(guiConfig, "gui.next-button.lore");
-
-    Material nextMaterial = Material.matchMaterial(nextMaterialStr.toUpperCase());
-    if (nextMaterial == null) nextMaterial = Material.LIME_DYE;
-
-    inv.setItem(next, ShopItemUtil.create(nextMaterial, 1, nextName, nextLore));
-}
-
+        drawControls(inv, layout, page, totalPages);
         player.openInventory(inv);
 
         // Store page info
@@ -477,11 +446,24 @@ if (page < totalPages) {
         player.setMetadata("shop.page", new FixedMetadataValue(plugin, page));
     }
 
+    private ShopLayout layout(ShopData shop) {
+        return ShopLayout.forShop(plugin.getMenuManager().getGuiSettingsConfig(), shop, plugin.getItemDiscovery() != null);
+    }
+
+    private void drawControls(Inventory inventory, ShopLayout layout, int page, int pages) {
+        for (var entry : layout.controls().entrySet()) {
+            boolean visible = entry.getKey() != ShopLayout.Control.PREVIOUS || page > 1;
+            visible &= entry.getKey() != ShopLayout.Control.NEXT || page < pages;
+            inventory.setItem(entry.getValue(), visible ? layout.configuredButton(plugin, entry.getKey()) : null);
+        }
+    }
+
     public void openItemMenu(Player player, ShopItem item, String shopKey, int page) {
         ShopData shop = plugin.getShopManager().getShop(shopKey);
         if (shop != null && item != null && item.getSlot() != null) {
-            int usableSlots = Math.min(Math.max(shop.getRows(), 1) * 9, 45);
-            int itemPage = Math.max(1, (item.getSlot() / Math.max(1, usableSlots)) + 1);
+            int usableSlots = layout(shop).capacity();
+            int displaySlot = item.isVariantMenuEnabled() && item.getVariantGroupSlot() != null ? item.getVariantGroupSlot() : item.getSlot();
+            int itemPage = Math.max(1, (displaySlot / Math.max(1, usableSlots)) + 1);
             openShop(player, shopKey, itemPage);
             return;
         }
@@ -514,39 +496,47 @@ if (page < totalPages) {
         ShopData shop = plugin.getShopManager().getShop(shopKey);
         if (shop == null) return;
 
-        int configuredRows = shop.getRows();
-        int usableRows = Math.max(configuredRows, 1);
-        int totalRows = Math.min(usableRows + 1, 6);
-        int totalSlots = totalRows * 9;
-        int usableSlots = Math.min(usableRows * 9, 45);
-
-        int nav = totalSlots - 9;
-        int prev = nav + 3;
-        int back = nav + 4;
-        int next = nav + 5;
+        ShopLayout layout = layout(shop);
+        if (holder.layout != null && !holder.layout.equals(layout)) {
+            Bukkit.getScheduler().runTask(plugin, () -> openShop(player, shopKey, page));
+            return;
+        }
+        int usableSlots = layout.capacity();
         int slot = e.getSlot();
+
+        ShopLayout.Control control = layout.controlAt(slot);
+        if (plugin.getItemDiscoveryMenu() != null && (control == ShopLayout.Control.SEARCH || control == ShopLayout.Control.FAVORITES || control == ShopLayout.Control.RECENT)) {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                var mode = control == ShopLayout.Control.FAVORITES ? me.dralle.shop.discovery.ItemDiscoveryService.Mode.FAVORITES
+                        : control == ShopLayout.Control.RECENT ? me.dralle.shop.discovery.ItemDiscoveryService.Mode.RECENT
+                        : me.dralle.shop.discovery.ItemDiscoveryService.Mode.SEARCH;
+                plugin.getItemDiscoveryMenu().open(player, mode, "", 1);
+            });
+            return;
+        }
 
         int maxSlot = getDisplayMaxSlot(shop);
         int totalPages = (int) Math.ceil((double) (maxSlot + 1) / (double) usableSlots);
         if (totalPages < 1) totalPages = 1;
 
-        if (slot == back) {
+        if (control == ShopLayout.Control.BACK) {
             Bukkit.getScheduler().runTask(plugin, () -> MainMenu.open(player));
             return;
         }
-        if (slot == prev && page > 1) {
+        if (control == ShopLayout.Control.PREVIOUS && page > 1) {
             Bukkit.getScheduler().runTask(plugin, () -> openShop(player, shopKey, page - 1));
             return;
         }
-        if (slot == next && page < totalPages) {
+        if (control == ShopLayout.Control.NEXT && page < totalPages) {
             Bukkit.getScheduler().runTask(plugin, () -> openShop(player, shopKey, page + 1));
             return;
         }
-        if (slot >= nav) return;
+        int contentIndex = layout.contentSlots().indexOf(slot);
+        if (contentIndex < 0) return;
 
         int start = (page - 1) * usableSlots;
         int end = start + usableSlots;
-        int absoluteSlot = start + slot;
+        int absoluteSlot = start + contentIndex;
 
         Map<Integer, VariantGroupData> groupsBySlot = buildVariantGroups(shop, player, start, end);
         VariantGroupData group = groupsBySlot.get(absoluteSlot);
@@ -777,19 +767,24 @@ if (page < totalPages) {
             ShopData shop = plugin.getShopManager().getShop(holder.getShopKey());
             if (shop == null) continue;
 
-            int configuredRows = shop.getRows();
-            int usableRows = Math.max(configuredRows, 1);
-            int totalRows = Math.min(usableRows + 1, 6);
-            int usableSlots = Math.min(usableRows * 9, 45);
+            ShopLayout layout = layout(shop);
+            if (layout.size() != top.getSize() || holder.layout != null && !holder.layout.equals(layout)) {
+                openShop(player, holder.getShopKey(), holder.getPage());
+                continue;
+            }
+            int usableSlots = layout.capacity();
             int start = (holder.getPage() - 1) * usableSlots;
             int end = start + usableSlots;
             String currency = plugin.getCurrencySymbol();
             String availableTimesStr = ShopTimeUtil.formatAvailableTimes(shop.getAvailableTimes(), plugin);
             Map<Integer, VariantGroupData> variantGroupsBySlot = buildVariantGroups(shop, player, start, end);
 
-            for (int slot = 0; slot < usableSlots; slot++) {
+            for (int slot = 0; slot < layout.size(); slot++) {
                 top.setItem(slot, null);
             }
+            layout.fill(plugin, top);
+            int totalPages = Math.max(1, (getDisplayMaxSlot(shop) + usableSlots) / usableSlots);
+            drawControls(top, layout, holder.getPage(), totalPages);
 
             for (int absoluteSlot = start; absoluteSlot < end; absoluteSlot++) {
                 ShopItem si = shop.getItemBySlot(absoluteSlot);
@@ -799,11 +794,11 @@ if (page < totalPages) {
                 }
                 ItemConditionUtil.ConditionResult condition = ItemConditionUtil.check(plugin, player, si);
                 if (!condition.allowed()) continue;
-                top.setItem(absoluteSlot - start, createGuiItem(player, si, holder.getShopKey(), availableTimesStr, currency, shop));
+                top.setItem(layout.contentSlots().get(absoluteSlot - start), createGuiItem(player, si, holder.getShopKey(), availableTimesStr, currency, shop));
             }
 
             for (VariantGroupData group : variantGroupsBySlot.values()) {
-                top.setItem(group.slot - start, createVariantGroupIcon(player, shop, holder.getShopKey(), availableTimesStr, currency, group));
+                top.setItem(layout.contentSlots().get(group.slot - start), createVariantGroupIcon(player, shop, holder.getShopKey(), availableTimesStr, currency, group));
             }
         }
     }
@@ -899,13 +894,13 @@ if (page < totalPages) {
     }
 
     private double getBaseBuyPriceForAmount(ShopItem si) {
-        double currentPrice = PriceFormulaUtil.resolveBuyBasePrice(plugin, si);
+        double currentPrice = me.dralle.shop.economy.TransactionService.price(plugin, null, si, true, false, 1D).unit();
         return si.calculateBuyTotal(currentPrice, Math.max(1, si.getAmount()));
     }
 
     private Double getBaseSellPriceForAmount(ShopItem si) {
         if (si.getSellPrice() == null) return null;
-        double currentPrice = PriceFormulaUtil.resolveSellBasePrice(plugin, si);
+        double currentPrice = me.dralle.shop.economy.TransactionService.price(plugin, null, si, false, false, 1D).unit();
         return si.calculateSellTotal(currentPrice, Math.max(1, si.getAmount()));
     }
 
@@ -917,13 +912,11 @@ if (page < totalPages) {
     }
 
     private double getCurrentBuyPrice(ShopData shop, ShopItem si) {
-        double currentPrice = PriceFormulaUtil.resolveBuyBasePrice(plugin, si);
-        return CampaignUtil.applyBuyCampaign(shop, si, currentPrice);
+        return me.dralle.shop.economy.TransactionService.price(plugin, shop, si, true, true, 1D).unit();
     }
 
     private Double getCurrentSellPrice(ShopData shop, ShopItem si) {
         if (si.getSellPrice() == null) return null;
-        double currentPrice = PriceFormulaUtil.resolveSellBasePrice(plugin, si);
-        return CampaignUtil.applySellCampaign(shop, si, currentPrice);
+        return me.dralle.shop.economy.TransactionService.price(plugin, shop, si, false, true, 1D).unit();
     }
 }

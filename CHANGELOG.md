@@ -1,12 +1,95 @@
-### Unreleased
+### 🧾 Genius Shop v1.7.0 - Ledger & Layouts
 
-#### Build & CI
-* Moved server JAR copying into the explicitly enabled `dev-server` Maven profile; default builds no longer depend on a local Minecraft server directory.
-* Added `server.plugins.directory` for configuring the copy destination without editing `pom.xml`, defaulting to `target/dev-server/plugins/`.
-* Added GitHub Actions verification for pushes and pull requests, running the Java and web tests before making the shaded JAR available as a downloadable artifact.
-* Made existing Java and web tests trackable alongside CI workflows, and documented local verification and development-server copying.
+Genius Shop 1.7.0 is our biggest release yet, and our last update of 2026. Every trade now runs through one shared settlement engine and is written to a permanent ledger, so you can see exactly where your server's money goes. The web editor is now a team workspace with private drafts, reviewed publishing, conflict protection, and granular roles. Players get search, favorites, and recent items, and you get full control over every menu layout.
 
-#### Custom Items & Sell Wands
+Thank you to everyone who tested, reported issues, and shared ideas this year. Enjoy the holidays, and see you in 2027!
+
+#### ✨ Highlights
+* **Transaction ledger and Sales dashboard**: every completed purchase, sale, and wand sale is recorded and reported.
+* **Refund recovery**: failed deliveries become durable refund cases that can never pay twice.
+* **Drafts and Review & Publish**: edits stay private until you review and publish them.
+* **Editor roles**: give staff exactly the sections and actions they need.
+* **Item discovery**: `/shop search`, `/shop favorites`, and `/shop recent`.
+* **Custom layouts**: shared, per-shop, and discovery-menu layouts with filler, air, and button slots.
+* **Custom items and sell wands**, including SmartSpawner loot selling.
+
+#### ⚖️ Shared Transaction Settlement
+* Purchases, sales, bulk sales, command sell-all, and container/spawner wand sales now share one settlement service for pricing, eligibility, payment and delivery order, count updates, and compensation.
+* Purchases withdraw before delivery and restore the inventory if delivery fails. Sales remove validated items before paying and restore them if the payment is refused.
+* Ambiguous payouts keep removed items for review, so potentially paid items are never returned as well.
+* Every result carries a transaction ID and a clear status: completed, compensated, compensation failed, or completed with errors.
+* Execution rechecks shop and item permissions and conditions. Selling without a working economy no longer removes items.
+* Bulk selling, Sell All, and sell wands show a hoverable receipt with quantities, item types, shop, totals, and average prices.
+
+#### 🧾 Transaction Ledger & Sales Analytics
+* Completed trades are stored in the new `transactions.db`, with ID, UTC time, player, type, shop, item, quantity, effective unit price, and total.
+* Bulk operations write one record per line, linked by a shared operation ID. Failed and refunded trades are never recorded.
+* New `/shop ledger` command with player, shop, item, type, and date filters, colored entries, hover details, and click-to-copy IDs (`geniusshop.ledger`).
+* New **Sales** tab in the web editor: date, shop, and item filters, totals per trade type, player money flow, the top 50 items, and daily effective price history.
+* New read-only `GET /api/sales-analytics` endpoint.
+
+#### ↩️ Refund Recovery
+* Failed purchase deliveries create durable refund cases in the new `refunds.db` before the automatic refund is attempted.
+* New `/shop refunds list | inspect | retry | review` commands (`geniusshop.refunds`).
+* Retries claim a case before paying, so repeated or simultaneous retries can never pay twice.
+* Uncertain provider outcomes move to `REVIEW` and require a recorded `paid` or `unpaid` decision before any repayment.
+* Players see a reference ID when a refund fails; administrators see the full context in the log.
+
+#### 📈 Price Simulation
+* `/shop validate-prices` now simulates buy and sell routes across quantities, stock levels, campaign boundaries, and player eligibility, and reports profitable routes.
+* Batch and sequential models, optional `player=`, `at=`, `quantities=`, `stock=`, and `mode=` arguments.
+* Chat summaries with hover details; full reports saved to `price-validation/`.
+* Mark intended routes with `price-validation.intentional-routes`. Simulations never change balances, inventories, limits, or stock.
+
+#### 🔍 In-Game Item Discovery
+* New `/shop search [query]`, `/shop favorites`, and `/shop recent` commands, plus matching buttons on shop pages and the default main menu.
+* Search covers display names and materials, with a compass button for chat search.
+* Item details menu with Buy, Sell, Open Shop, and a favorite toggle. Shift-right-click any shop item to favorite it.
+* Up to 100 favorites and the 30 most recent items per player, stored in `data.db` and kept across restarts.
+* Results always respect shop and item permissions, schedules, and conditions.
+
+#### 🧱 Shop & Menu Layouts
+* Design shared defaults, per-shop layouts, and separate Search, Favorites, and Recent menu layouts in **GUI Settings**.
+* Paint slots as item area, filler, air, or buttons, and place Search, Favorites, Recent, Previous, Back, and Next buttons anywhere.
+* Choose what unused item slots show: air, the filler, or a custom item.
+* **Repair Slots** fixes older drafts with invalid or overlapping positions. Collisions and invalid slots block publishing.
+* Existing installations keep their current layout until you change it.
+
+#### 📝 Drafts & Review & Publish
+* **Save Draft** stores edits privately per administrator in `editor-drafts/`, separate from the live server. Drafts survive reloads, logins, and restarts.
+* **Review & Publish** validates every file and cross-file reference, shows focused changes, and only goes live when you press Publish.
+* Autosave now saves drafts only and never publishes.
+* Publishing is refused if the draft or live files changed after review. A failed write or reload restores the previous files.
+* History restores into your draft instead of the live server, with readable item names and shop context.
+
+#### 🛡️ Save Conflict Protection
+* Every save checks the file revision it was loaded from. A second tab or editor can no longer silently overwrite your work.
+* The conflict view compares Originally Loaded, Latest on Server, and Your Changes, with Keep Editing, Download Local, Reload Latest, and Reconcile options.
+* API clients without a revision receive HTTP 428; conflicts return HTTP 409 with the latest content.
+
+#### 👥 Editor Roles & Permissions
+* New delegated nodes for analytics, drafts, publishing, commands, and database access, plus per-section view and draft nodes for every editor section.
+* Staff can log in with `/shop editor` without full administrator access.
+* Every API request checks live permissions server-side. Revoked access takes effect immediately.
+* Raw configuration, language files, economy safety, and audit history remain full-admin-only.
+
+#### 🎓 Editor Tutorial & Shortcuts
+* Interactive first-run tutorial with practice tasks in the real editor controls. Practice never writes to the server and restores your drafts on exit.
+* Lessons cover items, pricing, campaigns, commands, custom items, GUI settings, layouts, the Sales tab, drafts, conflicts, and History.
+* Returning users only see new or changed lessons. Replay any section from the Tutorial button.
+* Keyboard shortcuts: `Ctrl+S` saves a draft, `Ctrl+Shift+S` opens Review & Publish, `Ctrl+H` opens History, `Ctrl+F` searches shops, and `Ctrl+/` lists every shortcut.
+
+#### 🖥️ Web Editor Improvements
+* History shows compact YAML changes instead of whole files.
+* Main-menu previews show player-facing tooltips.
+* Item editor options are grouped into contextual sections, and saves no longer fill in unrelated optional fields.
+* Faster loading with improved asset caching and image priorities.
+* Legacy language files with misdecoded characters now load without being rewritten.
+
+#### 🕒 Scheduling
+* New global `timezone` setting for shop and item availability and stock resets. Individual reset schedules can still set their own timezone.
+
+#### 🪄 Custom Items & Sell Wands
 * Added `custom-items.yml` for configurable right-click actions: sell container contents, open menus, or run player/console commands.
 * Added `/shop giveitem` for issuing custom items, with persistent item identity, permissions, cooldowns, and optional limited uses.
 * Successful actions can consume a use and remove the item when its uses run out; failed actions do not consume a use.
@@ -14,12 +97,34 @@
 * Container sales honor shop eligibility, item metadata, pricing, limits, stock, and transaction safety; failed payments restore removed items.
 * Added custom-item configuration controls to the classic and React web editors, plus configuration examples and documentation.
 
-#### SmartSpawner Loot Selling
+#### 🐷 SmartSpawner
 * Sell-container wands can sell eligible loot stored inside compatible SmartSpawner blocks, without selling experience or the spawner itself.
 * Native menu access, protection checks, the `smartspawner.sellall` permission, and cancellable native sale events remain enforced.
 * Added SmartSpawner 1.5.8 compatibility for legacy sale locks and list-based virtual storage, alongside support for newer storage methods.
 * Avoided resolving unrelated optional ShopGUI+ integration classes; ShopGUI+ is not required for wand sales.
 * Added a legacy native-sale guard to reject stale queued sales before payment, plus regression tests for compatibility, cancellation, locks, and rollback.
+* Spawner resale now matches SmartSpawner's native item and mob identity instead of display names, so one spawner type can no longer sell as another.
+* The bundled spawner shop hides extra item information and relies on the default name and lore matching.
+
+#### 🐞 Debug Logging
+* With `debug: true`, `debug/debug.log` now captures plugin activity such as purchase attempts and routine rejections, alongside `debug/error.log` for warnings and errors with stack traces.
+
+#### 🔧 Build & CI
+* Moved server JAR copying into the explicitly enabled `dev-server` Maven profile; default builds no longer depend on a local Minecraft server directory.
+* Added `server.plugins.directory` for configuring the copy destination without editing `pom.xml`, defaulting to `target/dev-server/plugins/`.
+* Added GitHub Actions verification for pushes and pull requests, running the Java and web tests before making the shaded JAR available as a downloadable artifact.
+* Web assets are packaged without Maven filtering, so JavaScript templates are no longer altered during the build.
+* Updated compile and test dependencies inherited from Paper and Mockito (Guava, commons-lang3, ASM, and Objenesis). These are not bundled in the plugin.
+
+#### ⚠️ Upgrade Notes
+* **Back up first.** Stop the server and back up the whole `plugins/Genius-Shop/` folder, including `data.db` and its SQLite companion files.
+* New data files are created automatically: `transactions.db`, `refunds.db`, and the `editor-drafts/` folder. Include them in your backups.
+* **Editor saves are now drafts.** Save Draft and autosave no longer change the live server. Use **Review & Publish** to go live.
+* Older editor pages and API clients must reload, because saves now require a file revision.
+* Delegated editor permissions default to `false`. Full administrators and operators keep full access.
+* Customized menu files are never overwritten. To add the new discovery buttons to an existing main menu, add command buttons for `shop search`, `shop favorites`, and `shop recent`.
+* The plugin disables itself if `transactions.db` cannot be opened at startup, so trades are never left unrecorded.
+* Ledger reports start at installation; trades from before 1.7.0 are not reconstructed.
 
 ---
 

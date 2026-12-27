@@ -1,5 +1,23 @@
 // ===== EVENT LISTENERS & HANDLERS =====
 
+function populateUserInfo() {
+    const userInfo = document.getElementById('user-info');
+    if (!userInfo) return;
+    const name = userInfo.querySelector('.user-name');
+    if (name) name.textContent = username || '';
+    userInfo.title = username || '';
+    const placeholder = userInfo.querySelector('.user-avatar-placeholder');
+    if (placeholder) {
+        const avatar = document.createElement('img');
+        avatar.className = 'user-avatar';
+        avatar.width = avatar.height = 24;
+        avatar.alt = '';
+        avatar.onerror = () => { avatar.style.visibility = 'hidden'; };
+        avatar.src = `https://mc-heads.net/avatar/${encodeURIComponent(username || '')}/24`;
+        placeholder.replaceWith(avatar);
+    }
+}
+
 document.addEventListener('DOMContentLoaded', async function() {
     console.log('[SHOP EDITOR] DOM Content Loaded');
 
@@ -36,26 +54,13 @@ document.addEventListener('DOMContentLoaded', async function() {
     }
 
     // Initial load
+    populateUserInfo();
+    await loadAllFiles(true);
     await loadActivityLog();
-    await loadAllFiles();
-    if (typeof updateQuickTips === 'function') {
-        updateQuickTips(currentTab || 'mainmenu');
-    }
     if (typeof initCustomSelects === 'function') {
         initCustomSelects();
     }
 
-    // Setup user info display
-    const userInfo = document.getElementById('user-info');
-    if (userInfo) {
-        userInfo.innerHTML = `
-            <img src="https://mc-heads.net/avatar/${username}/24" alt="${username}" class="user-avatar" onerror="this.style.display='none'; this.nextElementSibling.style.display='inline';">
-            <span style="display: none;">👤</span>
-            <span class="status-dot"></span>
-            <span>${username}</span>
-            <span style="margin-left: 8px; font-size: 0.8em; opacity: 0.7;">▼</span>
-        `;
-    }
 
     // Setup event listeners for inputs
     setupInputListeners();
@@ -174,46 +179,7 @@ function isTypingTarget(target) {
 }
 
 function setupKeyboardShortcuts() {
-    document.addEventListener('keydown', async (e) => {
-        if (!sessionToken || isTypingTarget(e.target)) return;
-
-        const key = (e.key || '').toLowerCase();
-        const mod = e.ctrlKey || e.metaKey;
-
-        if (mod && key === 's' && !e.shiftKey) {
-            e.preventDefault();
-            if (window.EditorTelemetry) window.EditorTelemetry.track('shortcut_used', { shortcut: 'save_tab' }, true);
-            openSaveConfirmationModal('tab');
-            return;
-        }
-
-        if (mod && key === 's' && e.shiftKey) {
-            e.preventDefault();
-            if (window.EditorTelemetry) window.EditorTelemetry.track('shortcut_used', { shortcut: 'publish_all' }, true);
-            openSaveConfirmationModal('publish');
-            return;
-        }
-
-        if (mod && key === 'f') {
-            e.preventDefault();
-            if (window.EditorTelemetry) window.EditorTelemetry.track('shortcut_used', { shortcut: 'focus_search' }, true);
-            const itemSearch = document.getElementById('item-search');
-            if (itemSearch) {
-                itemSearch.focus();
-                itemSearch.select?.();
-            }
-            return;
-        }
-
-        if (key === 'escape') {
-            const activityDetail = document.getElementById('activity-detail-modal');
-            const activityLog = document.getElementById('activity-log-modal');
-            const saveConfirm = document.getElementById('save-confirmation-modal');
-            if (activityDetail && activityDetail.style.display === 'flex') return closeActivityDetailModal();
-            if (activityLog && activityLog.style.display === 'flex') return closeActivityLogModal();
-            if (saveConfirm && saveConfirm.style.display === 'flex') return closeSaveConfirmationModal();
-        }
-    });
+    EditorShortcuts.init();
 }
 
 function manualSave() {
@@ -229,4 +195,3 @@ function updateTransactionSettings() {
         updateSellPreview();
     }
 }
-

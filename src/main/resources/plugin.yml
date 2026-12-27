@@ -9,9 +9,81 @@ softdepend: [SmartSpawner, SmartSpawners]
 commands:
   shop:
     description: Open the shop menu or reload the plugin
-    usage: /shop [reload|editor|confirmlogin|sell|wiki|resetstock|validate-prices|exportitem|giveitem]
+    usage: /shop [search [query]|favorites|recent|reload|editor|confirmlogin|sell|wiki|resetstock|validate-prices|exportitem|giveitem|ledger|refunds]
 
 permissions:
+  geniusshop.refunds:
+    description: Allows inspecting, retrying, and reviewing failed refunds
+    default: op
+  geniusshop.ledger:
+    description: Allows searching completed transactions with /shop ledger
+    default: op
+  geniusshop.editor.mainmenu:
+    description: Allows read-only viewing of the mainmenu editor section
+    default: false
+  geniusshop.editor.mainmenu.drafts:
+    description: Allows viewing and editing drafts in the mainmenu editor section
+    default: false
+  geniusshop.editor.shop:
+    description: Allows read-only viewing of the shop editor section
+    default: false
+  geniusshop.editor.shop.drafts:
+    description: Allows viewing and editing drafts in the shop editor section
+    default: false
+  geniusshop.editor.purchase:
+    description: Allows read-only viewing of the purchase editor section
+    default: false
+  geniusshop.editor.purchase.drafts:
+    description: Allows viewing and editing drafts in the purchase editor section
+    default: false
+  geniusshop.editor.sell:
+    description: Allows read-only viewing of the sell editor section
+    default: false
+  geniusshop.editor.sell.drafts:
+    description: Allows viewing and editing drafts in the sell editor section
+    default: false
+  geniusshop.editor.campaigns:
+    description: Allows read-only viewing of the campaigns editor section
+    default: false
+  geniusshop.editor.campaigns.drafts:
+    description: Allows viewing and editing drafts in the campaigns editor section
+    default: false
+  geniusshop.editor.customitems:
+    description: Allows read-only viewing of the customitems editor section
+    default: false
+  geniusshop.editor.customitems.drafts:
+    description: Allows viewing and editing drafts in the customitems editor section
+    default: false
+  geniusshop.editor.guisettings:
+    description: Allows read-only viewing of the guisettings editor section
+    default: false
+  geniusshop.editor.guisettings.drafts:
+    description: Allows viewing and editing drafts in the guisettings editor section
+    default: false
+  geniusshop.editor.commands.view:
+    description: Allows read-only viewing of command configurations
+    default: false
+  geniusshop.editor.commands.drafts:
+    description: Allows managing command drafts and command-bearing files
+    default: false
+  geniusshop.editor.database.view:
+    description: Allows read-only viewing of live database rows
+    default: false
+  geniusshop.editor.analytics:
+    description: Allows web editor login and viewing stock analytics
+    default: false
+  geniusshop.editor.drafts:
+    description: Allows editing all configuration drafts including commands and command-bearing files, without publishing or live database writes
+    default: false
+  geniusshop.editor.publish:
+    description: Allows viewing all editor tabs and publishing reviewed drafts; file editing permissions are still required to publish changes
+    default: false
+  geniusshop.editor.commands:
+    description: Allows managing custom command drafts and command-bearing files (other file permissions still apply)
+    default: false
+  geniusshop.editor.database:
+    description: Allows reading and modifying live database rows in the web editor
+    default: false
   geniusshop.giveitem:
     description: Allows giving configured custom items to online players
     default: op
@@ -70,6 +142,13 @@ permissions:
     default: op
     children:
       geniusshop.use: true
+      geniusshop.ledger: true
+      geniusshop.refunds: true
+      geniusshop.editor.analytics: true
+      geniusshop.editor.drafts: true
+      geniusshop.editor.publish: true
+      geniusshop.editor.commands: true
+      geniusshop.editor.database: true
       geniusshop.reload: true
       geniusshop.sell: true
       geniusshop.resetstock: true

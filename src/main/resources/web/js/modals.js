@@ -217,191 +217,71 @@ function submitPromptModal() {
 }
 
 function openSaveConfirmationModal(mode = 'tab') {
+    if (mode === 'publish') return EditorDrafts.review();
     setEditorState('activeSaveMode', mode);
     const modal = document.getElementById('save-confirmation-modal');
     const content = document.getElementById('save-confirmation-content');
-    
-    // Update modal header and button based on mode
-    const modalTitleIcon = modal.querySelector('.modal-header .modal-title span:first-child');
-    const modalTitleText = modal.querySelector('.modal-header .modal-title span:last-child');
-    const confirmBtn = modal.querySelector('.modal-footer .btn-success');
-
-    if (mode === 'publish') {
-        if (modalTitleIcon) modalTitleIcon.textContent = '🚀';
-        if (modalTitleText) modalTitleText.textContent = 'Confirm Publish';
-        if (confirmBtn) confirmBtn.innerHTML = '<span>🚀 PUBLISH ALL CHANGES</span>';
-    } else {
-        if (modalTitleIcon) modalTitleIcon.textContent = '💾';
-        if (modalTitleText) modalTitleText.textContent = 'Confirm Save';
-        if (confirmBtn) confirmBtn.innerHTML = '<span>💾 SAVE CURRENT TAB</span>';
+    modal.querySelector('.modal-title').textContent = 'Save draft';
+    modal.querySelector('.modal-footer .btn-success').textContent = 'SAVE DRAFT';
+    content.replaceChildren();
+    const shopScope = currentTab === 'shop';
+    const files = shopScope ? ['shops/' + currentShopFile] : ({
+        mainmenu: ['menus/main-menu.yml'], purchase: ['menus/purchase-menu.yml'], sell: ['menus/sell-menu.yml'],
+        campaigns: ['campaigns.yml', 'shops/' + currentShopFile, ...Array.from(campaignHubDirtyShopFiles, file => 'shops/' + file)],
+        commands: ['commands.yml'], customitems: ['custom-items.yml'], guisettings: ['menus/gui-settings.yml', 'config.yml', ...(window.GuiLayout && GuiLayout.isShopScope() ? ['shops/' + currentShopFile] : [])]
+    })[currentTab] || [];
+    let changes;
+    try { changes = EditorRevisions.pendingChanges(); }
+    catch (error) { showAlert('Cannot preview this draft: ' + error.message, 'error'); return; }
+    const now = changes.filter(change => files.includes(change.file));
+    const later = changes.filter(change => !files.includes(change.file));
+    const timer = getEditorState('autoSaveTimeout');
+    if (timer) clearTimeout(timer);
+    setEditorState('autoSaveTimeout', null);
+    const note = document.createElement('p');
+    note.className = 'change-context';
+    note.textContent = shopScope ? 'Shop: ' + currentShopFile.replace(/\.yml$/, '') : currentTab;
+    content.append(note);
+    function group(title, changes, deferred) {
+        const section = document.createElement('section');
+        section.className = deferred ? 'draft-save-deferred' : 'draft-save-current';
+        const heading = document.createElement('h3');
+        heading.textContent = title + ' (' + changes.length + ')';
+        section.append(heading);
+        for (const change of changes) {
+            const row = document.createElement('details');
+            row.className = 'draft-file';
+            row.open = !deferred;
+            const summary = document.createElement('summary');
+            const kind = document.createElement('span');
+            kind.className = 'draft-kind ' + change.action;
+            kind.textContent = change.action;
+            const description = document.createElement('span');
+            description.textContent = change.file;
+            summary.append(kind, description);
+            row.append(summary);
+            const before = change.before == null ? null : { fileName: change.file, content: change.before };
+            const after = change.after == null ? null : { fileName: change.file, content: change.after };
+            const display = activityComparisonData(before, after, 'file');
+            row.append(EditorChangeView.metadata(EditorChangeView.context({ beforeData: before, afterData: after }), display.before, display.after),
+                EditorChangeView.comparison(display.before, display.after, 'Saved draft', 'Your changes'));
+            section.append(row);
+        }
+        content.append(section);
     }
-
-    // Helper to determine if a change belongs to the current tab
-    const isChangeForCurrentTab = (change) => {
-        if (currentTab === 'shop') {
-            return (change.target === 'shop-item' || change.target === 'shop-settings') && 
-                   (!change.details || change.details.shopFile === currentShopFile);
-        }
-        if (currentTab === 'mainmenu') {
-            return change.target === 'main-menu-button' || change.target === 'main-menu-settings';
-        }
-        if (currentTab === 'purchase') {
-            return change.target === 'purchase-menu-button' || change.target === 'purchase-menu-settings';
-        }
-        if (currentTab === 'sell') {
-            return change.target === 'sell-menu-button' || change.target === 'sell-menu-settings';
-        }
-        if (currentTab === 'campaigns') {
-            return change.target === 'campaign-settings' ||
-                (change.target === 'shop-settings' && (
-                    !change.details ||
-                    change.details.shopFile === currentShopFile ||
-                    change.details.campaignHub === true
-                )) ||
-                (change.target === 'shop-item' && change.details && change.details.campaignHub === true);
-        }
-        if (currentTab === 'commands') {
-            return change.target === 'custom-command';
-        }
-        if (currentTab === 'customitems') {
-            return change.target === 'custom-item';
-        }
-        if (currentTab === 'guisettings') {
-            return change.target === 'gui-settings' || change.target === 'config-settings';
-        }
-        return false;
-    };
-
-    // Helper to render a change item
-    const renderChangeItem = (change, isDimmed = false) => {
-        const icon = change.action === 'created' ? '➕' : change.action === 'updated' ? '✏️' : '🗑️';
-        const color = change.action === 'created' ? 'rgba(0, 230, 118, 0.15)' : change.action === 'updated' ? 'rgba(255, 215, 0, 0.15)' : 'rgba(255, 107, 107, 0.15)';
-        const borderColor = change.action === 'created' ? 'rgba(0, 230, 118, 0.25)' : change.action === 'updated' ? 'rgba(255, 215, 0, 0.25)' : 'rgba(255, 107, 107, 0.25)';
-
-        return `
-            <div style="background: ${color}; border: 1px solid ${borderColor}; border-radius: 8px; padding: 10px 14px; margin-bottom: 8px; display: flex; align-items: center; gap: 12px; ${isDimmed ? 'opacity: 0.6; filter: grayscale(0.3);' : ''}">
-                <span style="font-size: 1.2em; flex-shrink: 0;">${icon}</span>
-                <div style="flex: 1; min-width: 0;">
-                    <div style="color: rgba(220, 230, 245, 0.95); font-size: 0.85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${escapeHtml(change.description)}">
-                        ${escapeHtml(change.description)}
-                    </div>
-                </div>
-            </div>
-        `;
-    };
-
-    let html = '';
-
-    if (mode === 'publish') {
-        if (unsavedChanges.length > 0) {
-            html += `
-                <div style="margin-bottom: 24px;">
-                    <div style="display: flex; align-items: center; gap: 8px; color: #00e676; margin-bottom: 12px; padding-left: 4px;">
-                        <span style="font-size: 1.1em;">🚀</span>
-                        <span style="font-size: 0.85em; font-weight: 800; text-transform: uppercase; letter-spacing: 1px;">Publishing All Changes (${unsavedChanges.length})</span>
-                    </div>
-                    <div style="max-height: 350px; overflow-y: auto; background: rgba(0,0,0,0.15); padding: 12px; border-radius: 14px; border: 1px solid rgba(0, 230, 118, 0.2);">
-                        ${unsavedChanges.map(change => renderChangeItem(change)).join('')}
-                    </div>
-                </div>
-                <div style="background: rgba(0, 230, 118, 0.05); border: 1px solid rgba(0, 230, 118, 0.15); border-radius: 12px; padding: 14px; margin-top: 20px; display: flex; align-items: center; gap: 10px;">
-                    <span style="font-size: 1.2em;">🛰️</span>
-                    <span style="font-size: 0.85em; color: rgba(255,255,255,0.8);">All configurations will be saved and the plugin will be reloaded on the server.</span>
-                </div>
-            `;
-        } else {
-            html = `
-                <div style="text-align: center; padding: 40px 20px;">
-                    <div style="font-size: 3em; margin-bottom: 16px; opacity: 0.7;">🚀</div>
-                    <p style="color: rgba(220, 230, 245, 0.95); margin: 0; font-size: 1.1em;">
-                        Publish <strong>all configurations</strong> to the server?
-                    </p>
-                    <p style="color: rgba(180, 190, 210, 0.7); margin: 12px 0 0 0; font-size: 0.9em;">
-                        No tracked changes detected, but you can still force a full publish and reload.
-                    </p>
-                </div>
-            `;
-        }
-    } else {
-        const savingNow = unsavedChanges.filter(isChangeForCurrentTab);
-        const savingLater = unsavedChanges.filter(c => !isChangeForCurrentTab(c));
-
-        if (unsavedChanges.length > 0) {
-            // Saving Now Section
-            if (savingNow.length > 0) {
-                html += `
-                    <div style="margin-bottom: 24px;">
-                        <div style="display: flex; align-items: center; gap: 8px; color: #55ff55; margin-bottom: 12px; padding-left: 4px;">
-                            <span style="font-size: 1.1em;">💾</span>
-                            <span style="font-size: 0.85em; font-weight: 800; text-transform: uppercase; letter-spacing: 1px;">Saving to this tab (${savingNow.length})</span>
-                        </div>
-                        <div style="max-height: 240px; overflow-y: auto; background: rgba(0,0,0,0.15); padding: 12px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.05);">
-                            ${savingNow.map(change => renderChangeItem(change)).join('')}
-                        </div>
-                    </div>
-                `;
-            }
-
-            // Saving Later Section
-            if (savingLater.length > 0) {
-                html += `
-                    <div>
-                        <div style="display: flex; align-items: center; gap: 8px; color: rgba(255, 215, 0, 0.7); margin-bottom: 12px; padding-left: 4px;">
-                            <span style="font-size: 1.1em;">⏳</span>
-                            <span style="font-size: 0.85em; font-weight: 800; text-transform: uppercase; letter-spacing: 1px;">Not saving yet (other tabs: ${savingLater.length})</span>
-                        </div>
-                        <div style="max-height: 180px; overflow-y: auto; background: rgba(0,0,0,0.1); padding: 12px; border-radius: 14px; border: 1px dashed rgba(255,255,255,0.1);">
-                            ${savingLater.map(change => renderChangeItem(change, true)).join('')}
-                        </div>
-                    </div>
-                `;
-            }
-
-            if (savingNow.length === 0 && savingLater.length > 0) {
-                html += `
-                    <div style="background: rgba(255, 107, 107, 0.1); border: 1px solid rgba(255, 107, 107, 0.2); border-radius: 12px; padding: 16px; margin-top: 20px; text-align: center;">
-                        <div style="color: #ff6b6b; font-size: 0.9em; font-weight: 600;">
-                            ⚠️ This tab has no unsaved changes. 
-                        </div>
-                        <div style="color: rgba(255,255,255,0.5); font-size: 0.8em; margin-top: 4px;">
-                            Changes in other tabs will remain until you save them.
-                        </div>
-                    </div>
-                `;
-            } else {
-                 html += `
-                    <div style="background: rgba(85, 255, 85, 0.05); border: 1px solid rgba(85, 255, 85, 0.15); border-radius: 12px; padding: 14px; margin-top: 20px; display: flex; align-items: center; gap: 10px;">
-                        <span style="font-size: 1.2em;">💡</span>
-                        <span style="font-size: 0.85em; color: rgba(255,255,255,0.8);">Only the current tab's configuration will be updated on the server.</span>
-                    </div>
-                `;
-            }
-        } else {
-            html = `
-                <div style="text-align: center; padding: 40px 20px;">
-                    <div style="font-size: 3em; margin-bottom: 16px; opacity: 0.7;">💾</div>
-                    <p style="color: rgba(220, 230, 245, 0.95); margin: 0; font-size: 1.1em;">
-                        Save <strong>current tab only</strong> to the server?
-                    </p>
-                    <p style="color: rgba(180, 190, 210, 0.7); margin: 12px 0 0 0; font-size: 0.9em;">
-                        No tracked changes detected, but you can still force a save.
-                    </p>
-                </div>
-            `;
-        }
+    if (now.length) group('Saving now', now, false);
+    else {
+        const empty = document.createElement('p');
+        empty.className = 'draft-valid';
+        empty.textContent = 'No unsaved changes in this section. Autosave may already have saved them; use Review & Publish to compare your saved draft with live.';
+        content.append(empty);
     }
-
-    content.innerHTML = html;
-
-    const animationsDisabled = document.body.classList.contains('no-animations');
+    if (later.length) group('Other tabs - not saving yet', later, true);
+    const explanation = document.createElement('p');
+    explanation.className = 'draft-save-notice';
+    explanation.textContent = 'Only this section is saved to your personal draft. The live server stays unchanged until Review & Publish.';
+    content.append(explanation);
     modal.style.display = 'flex';
-
-    const modalBox = modal.querySelector('.modal-box');
-    if (modalBox && !animationsDisabled) {
-        modalBox.style.animation = 'bounceIn 0.5s cubic-bezier(0.68, -0.55, 0.265, 1.55)';
-    } else if (modalBox) {
-        modalBox.style.animation = 'none';
-    }
 }
 
 function closeSaveConfirmationModal() {
@@ -417,6 +297,7 @@ function closeSaveConfirmationModal() {
     } else {
         modal.style.display = 'none';
     }
+    if (typeof scheduleEditorAutoSave === 'function') setTimeout(scheduleEditorAutoSave, animationsDisabled ? 0 : 310);
 }
 
 function getModalFieldValues(fields) {
@@ -480,7 +361,110 @@ function toggleModalSidePreview() {
     applyModalPreviewCollapsedState(collapsed);
 }
 
+let finishModalLayoutChange = () => {};
+let modalScrollSpace;
+
+function setupModalScrollSpace(content) {
+    modalScrollSpace?.dispose();
+    let settling = false;
+    let touchY = null;
+    const trim = () => {
+        const layout = content.firstElementChild;
+        if (settling || !layout) return;
+        const style = getComputedStyle(content);
+        const needed = Math.max(0, content.scrollTop + content.clientHeight
+            - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom));
+        const reserved = parseFloat(layout.style.minHeight) || 0;
+        layout.style.minHeight = reserved > 0 ? `${Math.min(reserved, Math.ceil(needed))}px` : '';
+    };
+    const release = () => {
+        finishModalLayoutChange();
+        settling = false;
+        if (content.firstElementChild) content.firstElementChild.style.minHeight = '';
+    };
+    const handlers = {
+        scroll: trim,
+        wheel: event => { if (event.deltaY > 0) release(); },
+        touchstart: event => { touchY = event.touches[0]?.clientY ?? null; },
+        touchmove: event => {
+            const nextY = event.touches[0]?.clientY;
+            if (touchY != null && nextY != null && nextY < touchY - 3) release();
+            touchY = nextY ?? null;
+        },
+        keydown: event => {
+            if (!event.target.matches('input, textarea, select, button, [contenteditable="true"]')
+                && ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key)) release();
+        },
+        pointerdown: event => { if (event.target === content) release(); }
+    };
+    for (const [event, handler] of Object.entries(handlers)) content.addEventListener(event, handler, { passive: true });
+    modalScrollSpace = {
+        begin: () => { settling = true; },
+        end: () => { settling = false; trim(); },
+        dispose: () => {
+            for (const [event, handler] of Object.entries(handlers)) content.removeEventListener(event, handler);
+        }
+    };
+}
+
+function changeModalLayout(anchor, change) {
+    finishModalLayoutChange();
+    modalScrollSpace?.begin();
+    const content = document.getElementById('modal-content');
+    const layout = content.firstElementChild;
+    // Reserve the current scroll range before collapsing fields, including in Firefox.
+    const contentStyle = getComputedStyle(content);
+    const reservedHeight = content.scrollHeight - parseFloat(contentStyle.paddingTop) - parseFloat(contentStyle.paddingBottom);
+    layout.style.minHeight = `${Math.ceil(Math.max(layout.getBoundingClientRect().height, reservedHeight))}px`;
+    const top = anchor.getBoundingClientRect().top;
+    const groups = [...content.querySelectorAll('.form-group')];
+    const hidden = new Set(groups.filter(group => getComputedStyle(group).display === 'none'));
+    change();
+    const animations = [];
+    if (!document.body.classList.contains('no-animations') && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        for (const group of hidden) {
+            if (getComputedStyle(group).display === 'none') continue;
+            const style = getComputedStyle(group);
+            const animation = group.animate([
+                { height: '0px', marginTop: '0px', marginBottom: '0px', paddingTop: '0px', paddingBottom: '0px', opacity: 0, overflow: 'hidden' },
+                { height: style.height, marginTop: style.marginTop, marginBottom: style.marginBottom,
+                    paddingTop: style.paddingTop, paddingBottom: style.paddingBottom, opacity: 1, overflow: 'hidden' }
+            ], { duration: 180, easing: 'ease-out' });
+            animation.id = 'modal-field-reveal';
+            animations.push(animation);
+        }
+    }
+    // Keep the clicked control anchored while fields change height above or below it.
+    let active = true;
+    let frame;
+    const restore = () => {
+        if (!active || !anchor.isConnected || !anchor.getClientRects().length) return;
+        content.scrollTop += anchor.getBoundingClientRect().top - top;
+    };
+    const stop = () => {
+        active = false;
+        cancelAnimationFrame(frame);
+        for (const event of ['wheel', 'touchstart', 'keydown']) content.removeEventListener(event, stop);
+        modalScrollSpace?.end();
+    };
+    for (const event of ['wheel', 'touchstart', 'keydown']) content.addEventListener(event, stop, { passive: true });
+    const end = performance.now() + 220;
+    const tick = () => {
+        restore();
+        if (active && performance.now() < end) frame = requestAnimationFrame(tick);
+        else stop();
+    };
+    finishModalLayoutChange = () => {
+        for (const animation of animations) animation.cancel();
+        restore();
+        stop();
+    };
+    restore();
+    frame = requestAnimationFrame(tick);
+}
+
 function openEditModal(data) {
+    finishModalLayoutChange();
     currentModalData = data;
     const modal = document.getElementById('edit-modal');
     const modalTitle = document.getElementById('modal-title');
@@ -532,14 +516,14 @@ function openEditModal(data) {
                 } else if (field.type === 'textarea') {
                     fHtml += `<textarea id="${field.id}" name="${field.id}" class="textarea-base" placeholder="${escapeHtml(field.placeholder || '')}">${escapeHtml(field.value || '')}</textarea>`;
                 } else if (field.type === 'number') {
-                    fHtml += `<input type="number" id="${field.id}" name="${field.id}" class="input-base" value="${escapeHtml(field.value || '')}" min="${field.min || ''}" max="${field.max || ''}" step="${field.step || ''}" placeholder="${escapeHtml(field.placeholder || '')}">`;
+                    fHtml += `<input type="number" id="${field.id}" name="${field.id}" class="input-base" value="${escapeHtml(String(field.value ?? ''))}" min="${field.min ?? ''}" max="${field.max ?? ''}" step="${field.step ?? ''}" placeholder="${escapeHtml(field.placeholder || '')}">`;
                 } else {
                     fHtml += `<input type="text" id="${field.id}" name="${field.id}" class="input-base" value="${escapeHtml(field.value || '')}" placeholder="${escapeHtml(field.placeholder || '')}">`;
                 }
 
                 if (field.removeable) {
                     fHtml += `</div>`;
-                    fHtml += `<button type="button" id="remove-${field.id}" class="btn btn-danger-text" style="padding: 4px 8px; font-size: 1.2em;" title="${t('web-editor.modals.remove')}">×</button>`;
+                    fHtml += `<button type="button" id="remove-${field.id}" class="btn-base btn-danger modal-remove-field" title="${escapeHtml(t('web-editor.modals.remove'))}" aria-label="${escapeHtml(t('web-editor.modals.remove') + ': ' + field.label)}"><span aria-hidden="true">&times;</span></button>`;
                     fHtml += `</div>`;
                 }
             }
@@ -552,8 +536,28 @@ function openEditModal(data) {
         };
 
         const checkboxes = data.fields.filter(f => f.type === 'checkbox');
-        const regularFields = data.fields.filter(f => f.type !== 'checkbox');
+        const regularFields = data.fields.filter(f => f.type !== 'checkbox' && !f.revealAfter);
 
+        if (data.sections) {
+            const renderWithChildren = field => renderField(field) + data.fields
+                .filter(child => child.revealAfter === field.id).map(renderWithChildren).join('');
+            html += '<div class="modal-option-sections modal-item-sections">';
+            for (const section of data.sections) {
+                html += `<section class="modal-option-section"><div class="checkbox-group-title">${escapeHtml(section.title)}</div>`;
+                const sectionFields = section.fields.map(id => data.fields.find(candidate => candidate.id === `modal-${id}`))
+                    .filter(field => field && !field.revealAfter);
+                for (let index = 0; index < sectionFields.length; index++) {
+                    const field = sectionFields[index];
+                    const next = sectionFields[index + 1];
+                    if (field.row && next?.row) {
+                        html += `<div class="form-row">${renderWithChildren(field)}${renderWithChildren(next)}</div>`;
+                        index++;
+                    } else html += renderWithChildren(field);
+                }
+                html += '</section>';
+            }
+            html += '</div>';
+        } else {
         let i = 0;
         while (i < regularFields.length) {
             const field = regularFields[i];
@@ -577,15 +581,25 @@ function openEditModal(data) {
                 grouped[key].push(cb);
             });
 
-            html += '<div class="checkbox-grid">';
-            Object.entries(grouped).forEach(([groupName, groupFields]) => {
-                html += `<div class="checkbox-group-card"><div class="checkbox-group-title">${escapeHtml(groupName)}</div>`;
+            html += '<div class="modal-option-sections">';
+            const groupEntries = Object.entries(grouped);
+            const stockIndex = groupEntries.findIndex(([name]) => name === 'Stock & Reset');
+            const displayIndex = groupEntries.findIndex(([name]) => name === 'Display Flags');
+            if (stockIndex > displayIndex && displayIndex >= 0) {
+                groupEntries.splice(displayIndex, 0, groupEntries.splice(stockIndex, 1)[0]);
+            }
+            groupEntries.forEach(([groupName, groupFields]) => {
+                html += `<section class="modal-option-section"><div class="checkbox-group-title">${escapeHtml(groupName)}</div>`;
                 groupFields.forEach(cb => {
                     html += renderField(cb);
+                    data.fields.filter(field => field.revealAfter === cb.id).forEach(field => {
+                        html += renderField(field);
+                    });
                 });
-                html += '</div>';
+                html += '</section>';
             });
             html += '</div>';
+        }
         }
 
         if (data.preview && data.preview.enabled) {
@@ -607,7 +621,7 @@ function openEditModal(data) {
                 </div>
             `;
         } else {
-            modalContent.innerHTML = html;
+            modalContent.innerHTML = `<div class="modal-fields">${html}</div>`;
         }
 
         // Attach event listeners
@@ -619,8 +633,10 @@ function openEditModal(data) {
                 }
                 if (field.onchange) {
                     el.addEventListener('change', (e) => {
-                        field.onchange(e);
-                        refreshModalSidePreview();
+                        changeModalLayout(el, () => {
+                            field.onchange(e);
+                            refreshModalSidePreview();
+                        });
                     });
                 }
                 if (field.oninput) {
@@ -638,8 +654,10 @@ function openEditModal(data) {
                 const removeBtn = document.getElementById(`remove-${field.id}`);
                 if (removeBtn) {
                     removeBtn.addEventListener('click', (e) => {
-                        field.onRemove(e);
-                        refreshModalSidePreview();
+                        changeModalLayout(removeBtn, () => {
+                            field.onRemove(e);
+                            refreshModalSidePreview();
+                        });
                     });
                 }
             }
@@ -647,6 +665,8 @@ function openEditModal(data) {
     } else {
         modalContent.innerHTML = data.content;
     }
+
+    setupModalScrollSpace(modalContent);
 
     // Show/hide delete button
     if (data.onDelete) {
@@ -696,12 +716,24 @@ function openEditModal(data) {
         modalBox.style.animation = 'none';
     }
 
+    if (window.EditorPermissions && !EditorPermissions.can('commands')) {
+        for (const id of ['enableCommands', 'commands', 'runAs']) {
+            const group = document.getElementById(`group-modal-${id}`);
+            if (group) { group.hidden = true; group.inert = true; }
+        }
+        const action = document.getElementById('modal-action');
+        if (action) Array.from(action.options).filter(option => /command/i.test(option.value)).forEach(option => option.remove());
+    }
     initCustomSelects();
     applyModalPreviewCollapsedState(isModalPreviewCollapsed());
     refreshModalSidePreview();
+    if (window.EditorPermissions) EditorPermissions.refresh();
 }
 
-function closeEditModal() {
+function closeEditModal(immediate = false) {
+    finishModalLayoutChange();
+    modalScrollSpace?.dispose();
+    modalScrollSpace = null;
     const modal = document.getElementById('edit-modal');
     const modalBox = modal.querySelector('.modal-box');
     const animationsDisabled = document.body.classList.contains('no-animations');
@@ -710,7 +742,7 @@ function closeEditModal() {
     }
 
     // Add fade-out animation (only if animations enabled)
-    if (modalBox && !animationsDisabled) {
+    if (modalBox && !animationsDisabled && !immediate) {
         modalBox.style.animation = 'fadeOut 0.3s ease-out';
         setTimeout(() => {
             modal.style.display = 'none';
@@ -784,6 +816,15 @@ function updateHeadTextureInputUi() {
     }
 }
 
+function updateItemStockInputUi() {
+    const enabled = document.getElementById('modal-enableLimits')?.checked === true;
+    for (const key of ['stockResetEnabled', 'showStock', 'sellAddsToStock', 'allowSellStockOverflow']) {
+        const group = document.getElementById(`group-modal-${key}`);
+        if (group) group.style.display = enabled ? 'block' : 'none';
+    }
+    updateStockResetInputUi();
+}
+
 function updateStockResetInputUi(prefix = 'modal-stockReset') {
     const enabled = document.getElementById(`${prefix}Enabled`);
     const typeEl = document.getElementById(`${prefix}Type`);
@@ -797,7 +838,12 @@ function updateStockResetInputUi(prefix = 'modal-stockReset') {
     const dateGroup = document.getElementById(`group-${prefix}Date`);
     const timezoneGroup = document.getElementById(`group-${prefix}Timezone`);
 
-    const isEnabled = !!(enabled && enabled.checked);
+    const limits = document.getElementById('modal-enableLimits');
+    const isEnabled = !!(enabled && enabled.checked) && (!limits || limits.checked);
+    if (prefix === 'modal-stockReset') {
+        const timerGroup = document.getElementById('group-modal-showStockResetTimer');
+        if (timerGroup) timerGroup.style.display = isEnabled ? 'block' : 'none';
+    }
     const type = ((typeEl && typeEl.value) || 'daily').toLowerCase();
 
     if (typeGroup) typeGroup.style.display = isEnabled ? 'block' : 'none';
@@ -820,8 +866,9 @@ function updateStockResetInputUi(prefix = 'modal-stockReset') {
     if (dateGroup) dateGroup.style.display = isOnce ? 'block' : 'none';
 }
 
-function readStockResetFromModal(data, prefix = 'modal-stockReset') {
+function readStockResetFromModal(data, prefix = 'modal-stockReset', original = {}) {
     return sanitizeStockResetRule({
+        ...original,
         enabled: !!data[`${prefix}Enabled`],
         type: data[`${prefix}Type`] || 'daily',
         time: data[`${prefix}Time`] || '00:00',
@@ -908,15 +955,22 @@ function buildShopItemPreviewHtml(baseItem, formData) {
     const sellPrice = parseFloat(formData['modal-sellPrice']) || 0;
     const buyPerItem = (formData['modal-buyPricePerItem'] || 'per-item') === 'per-item';
     const sellPerItem = (formData['modal-sellPricePerItem'] || 'per-item') === 'per-item';
-    const campaignEnabled = !!formData['modal-campaignEnabled'];
-    const campaignName = (formData['modal-campaignName'] || '').trim();
-    const campaignStart = (formData['modal-campaignStart'] || '').trim();
-    const campaignEnd = (formData['modal-campaignEnd'] || '').trim();
-    const campaignTimezone = (formData['modal-campaignTimezone'] || '').trim();
-    const campaignBuyMultiplierRaw = parseFloat(formData['modal-campaignBuyMultiplier']);
-    const campaignSellMultiplierRaw = parseFloat(formData['modal-campaignSellMultiplier']);
-    const campaignBuyMultiplier = Number.isFinite(campaignBuyMultiplierRaw) && campaignBuyMultiplierRaw > 0 ? campaignBuyMultiplierRaw : 1;
-    const campaignSellMultiplier = Number.isFinite(campaignSellMultiplierRaw) && campaignSellMultiplierRaw > 0 ? campaignSellMultiplierRaw : 1;
+    const assignedCampaign = formData['modal-campaignEnabled'] ? formData['modal-campaignKey'] || '' : '';
+    const legacyCampaign = !!formData['modal-campaignEnabled'] &&
+        assignedCampaign === formData['modal-legacyCampaignValue'];
+    const campaign = resolveItemCampaign({ ...baseItem,
+        campaignEnabled: legacyCampaign && !!baseItem.campaignEnabled,
+        campaign: legacyCampaign ? baseItem.campaign : assignedCampaign });
+    const campaignEnabled = !!campaign;
+    const campaignName = campaign?.name || campaign?.key || '';
+    const campaignDefinition = legacyCampaign ? { start: baseItem.campaignStart, end: baseItem.campaignEnd, timezone: baseItem.campaignTimezone }
+        : (currentShopSettings.campaigns || []).find(candidate => candidate.key === campaign?.key)
+            || (globalCampaigns || []).find(candidate => candidate.key === campaign?.key) || {};
+    const campaignStart = campaignDefinition.start || '';
+    const campaignEnd = campaignDefinition.end || '';
+    const campaignTimezone = campaignDefinition.timezone || '';
+    const campaignBuyMultiplier = campaign?.buyMultiplier || 1;
+    const campaignSellMultiplier = campaign?.sellMultiplier || 1;
     const name = formData['modal-name'] || baseItem.name || '&eItem';
 
     const baseBuyTotal = buyPerItem ? (buyPrice * amount) : buyPrice;
@@ -935,11 +989,11 @@ function buildShopItemPreviewHtml(baseItem, formData) {
     const runCommandOnly = !!formData['modal-runCommandOnly'];
     const playerLimit = !!formData['modal-enableLimits'] ? (parseInt(formData['modal-limit'], 10) || 0) : 0;
     const globalLimit = !!formData['modal-enableLimits'] ? (parseInt(formData['modal-globalLimit'], 10) || 0) : 0;
-    const dynamicPricing = !!formData['modal-dynamicPricing'];
+    const dynamicPricing = !!formData['modal-enableDynamicPricing'] && !!formData['modal-dynamicPricing'];
     const minPrice = parseFloat(formData['modal-minPrice']) || 0;
     const maxPrice = parseFloat(formData['modal-maxPrice']) || 0;
     const priceChange = parseFloat(formData['modal-priceChange']) || 0;
-    const permission = (formData['modal-permission'] || '').trim();
+    const permission = formData['modal-enablePermission'] ? (formData['modal-permission'] || '').trim() : '';
     const hideAttributes = !!formData['modal-hideAttributes'];
     const hideAdditional = !!formData['modal-hideAdditional'];
     const requireName = !!formData['modal-requireName'];
@@ -947,8 +1001,10 @@ function buildShopItemPreviewHtml(baseItem, formData) {
     const unstableTnt = !!formData['modal-unstableTnt'];
     const showStock = !!formData['modal-showStock'];
     const showStockResetTimer = !!formData['modal-showStockResetTimer'];
-    const sellAddsToStock = !!formData['modal-sellAddsToStock'];
-    const allowSellOverflow = !!formData['modal-allowSellStockOverflow'];
+    const sellAddsToStock = formData['modal-sellAddsToStock'] === 'true'
+        || (formData['modal-sellAddsToStock'] === '' && currentShopSettings.sellAddsToStock);
+    const allowSellOverflow = formData['modal-allowSellStockOverflow'] === 'true'
+        || (formData['modal-allowSellStockOverflow'] === '' && currentShopSettings.allowSellStockOverflow);
     const stockResetEnabled = !!formData['modal-stockResetEnabled'];
     const stockResetType = stockResetEnabled ? (formData['modal-stockResetType'] || 'daily') : null;
     const spawnerMode = formData['modal-spawnerMode'] || '';
@@ -1914,22 +1970,29 @@ function openShopItemModal(itemId) {
     const hasEnchantments = !!(item.enchantments && Object.keys(item.enchantments).length > 0);
     const hasCommands = !!(item.commands && item.commands.length > 0);
     const hasLimits = (item.limit || 0) > 0 || (item.globalLimit || 0) > 0;
-    const campaignOptions = [{ value: '', label: 'None' }]
+    const campaignOptions = [{ value: '', label: 'Inherit shop campaign' }]
         .concat((globalCampaigns || [])
             .filter(c => c && c.key)
             .map(c => ({ value: c.key, label: c.name ? `${c.key} - ${c.name}` : c.key })));
+    for (const campaign of currentShopSettings.campaigns || []) {
+        const existing = campaignOptions.find(option => option.value === campaign.key);
+        const option = { value: campaign.key, label: campaign.name ? `${campaign.key} - ${campaign.name}` : campaign.key };
+        if (existing) Object.assign(existing, option);
+        else campaignOptions.push(option);
+    }
+    if (item.campaign && !campaignOptions.some(option => option.value === item.campaign)) {
+        campaignOptions.push({ value: item.campaign, label: `${item.campaign} (not found)` });
+    }
+    let legacyCampaignValue = '__legacy_item_campaign__';
+    while (campaignOptions.some(option => option.value === legacyCampaignValue)) legacyCampaignValue += '_';
+    if (item.campaignEnabled) campaignOptions.push({ value: legacyCampaignValue, label: 'Existing legacy item campaign' });
     const hasAdvancedConditions = (item.minPlayerLevel || 0) > 0
         || (item.maxPlayerLevel || 0) > 0
         || !!String(item.requiredGamemode || '').trim()
         || (Array.isArray(item.allowedWorlds) && item.allowedWorlds.length > 0)
         || (Array.isArray(item.deniedWorlds) && item.deniedWorlds.length > 0);
-    const hasCampaign = !!item.campaignEnabled
-        || !!String(item.campaignName || '').trim()
-        || !!String(item.campaignStart || '').trim()
-        || !!String(item.campaignEnd || '').trim()
-        || !!String(item.campaignTimezone || '').trim()
-        || (parseFloat(item.campaignBuyMultiplier) || 1) !== 1
-        || (parseFloat(item.campaignSellMultiplier) || 1) !== 1;
+    const hasCampaign = !!item.campaignEnabled || !!item.campaign;
+    const hasDynamicPricing = !!item.dynamicPricing || !!item.buyPriceFormula || !!item.sellPriceFormula;
 
     const fields = [
         { id: 'modal-name', label: t('web-editor.modals.fields.display-name'), value: item.name, hint: t('web-editor.modals.fields.display-name-hint') },
@@ -1967,7 +2030,7 @@ function openShopItemModal(itemId) {
             checkboxGroup: 'Trading Rules',
             onchange: (e) => {
                 const enabled = e.target.checked;
-                ['campaignName', 'campaignStart', 'campaignEnd', 'campaignTimezone', 'campaignBuyMultiplier', 'campaignSellMultiplier'].forEach(key => {
+                ['campaignKey'].forEach(key => {
                     const group = document.getElementById(`group-modal-${key}`);
                     if (group) group.style.display = enabled ? 'block' : 'none';
                 });
@@ -1977,9 +2040,10 @@ function openShopItemModal(itemId) {
             id: 'modal-campaignKey',
             label: t('web-editor.modals.fields.campaign-key', 'Assigned Campaign'),
             type: 'select',
-            value: item.campaign || '',
+            value: item.campaignEnabled ? legacyCampaignValue : (item.campaign || ''),
             options: campaignOptions,
-            hint: t('web-editor.modals.fields.campaign-key-hint', 'Use a campaign from the Campaigns tab. Item inline campaign settings override this.')
+            hidden: !hasCampaign,
+            hint: 'Campaigns are managed in the Campaigns tab.'
         },
         { id: 'modal-campaignName', label: t('web-editor.modals.fields.campaign-name', 'Campaign Name'), value: item.campaignName || '', hidden: !hasCampaign },
         { id: 'modal-campaignStart', label: t('web-editor.modals.fields.campaign-start', 'Campaign Start'), value: item.campaignStart || '', hint: t('web-editor.modals.fields.campaign-start-hint', 'Use YYYY-MM-DD HH:mm (or ISO).'), hidden: !hasCampaign },
@@ -2134,12 +2198,13 @@ function openShopItemModal(itemId) {
 
     fields.push({
         id: 'modal-enableLimits',
-        label: 'Enable Limits',
+        label: 'Enable Stock Limits',
         type: 'checkbox',
         value: hasLimits,
-        checkboxGroup: 'Trading Rules',
+        checkboxGroup: 'Stock & Reset',
         onchange: (e) => {
             const enabled = e.target.checked;
+            updateItemStockInputUi();
             const addGroup = document.getElementById('group-modal-add-limit');
             const playerGroup = document.getElementById('group-modal-limit');
             const globalGroup = document.getElementById('group-modal-globalLimit');
@@ -2327,14 +2392,19 @@ function openShopItemModal(itemId) {
     });
     fields.push({ id: 'modal-allowedWorlds', label: 'Allowed Worlds', type: 'textarea', value: (item.allowedWorlds || []).join('\n'), hint: 'One world per line. Leave empty to allow all worlds.', hidden: !hasAdvancedConditions });
     fields.push({ id: 'modal-deniedWorlds', label: 'Denied Worlds', type: 'textarea', value: (item.deniedWorlds || []).join('\n'), hint: 'One world per line. Deny list takes priority over allowed list.', hidden: !hasAdvancedConditions });
-    fields.push({ id: 'modal-sellAddsToStock', label: 'Sell adds back to stock', type: 'checkbox', value: item.sellAddsToStock === true, hint: 'Override shop setting for this item', checkboxGroup: 'Trading Rules' });
-    fields.push({ id: 'modal-allowSellStockOverflow', label: 'Allow sell stock overflow', type: 'checkbox', value: item.allowSellStockOverflow === true, hint: 'If disabled, selling is blocked when stock is already full', checkboxGroup: 'Trading Rules' });
+    for (const [property, label] of [['sellAddsToStock', 'Sell adds back to stock'], ['allowSellStockOverflow', 'Allow sell stock overflow']]) {
+        fields.push({ id: `modal-${property}`, label, type: 'select',
+            value: item[property] == null ? '' : String(item[property]),
+            options: [{ value: '', label: `Inherit shop (${currentShopSettings[property] ? 'Enabled' : 'Disabled'})` },
+                { value: 'true', label: 'Enabled' }, { value: 'false', label: 'Disabled' }], hidden: !hasLimits });
+    }
     const itemStockReset = sanitizeStockResetRule(item.stockResetRule);
     fields.push({
         id: 'modal-stockResetEnabled',
         label: 'Enable stock reset for this item',
         type: 'checkbox',
         value: itemStockReset.enabled,
+        hidden: !hasLimits,
         checkboxGroup: 'Stock & Reset',
         onchange: () => updateStockResetInputUi()
     });
@@ -2373,6 +2443,7 @@ function openShopItemModal(itemId) {
         label: 'Show stock line',
         type: 'checkbox',
         value: !!item.showStock,
+        hidden: !hasLimits,
         checkboxGroup: 'Stock & Reset',
         hint: 'Used when Shop Item Lore Format contains %global-limit%'
     });
@@ -2381,9 +2452,58 @@ function openShopItemModal(itemId) {
         label: 'Enable stock reset timer token',
         type: 'checkbox',
         value: !!item.showStockResetTimer,
+        hidden: !hasLimits || !itemStockReset.enabled,
         checkboxGroup: 'Stock & Reset',
         hint: 'Used when Shop Item Lore Format contains %stock-reset-timer%'
     });
+
+    const optionalToggle = (id, label, enabled, keys) => {
+        fields.push({ id: `modal-${id}`, label, type: 'checkbox', value: enabled,
+            onchange: event => {
+                for (const key of keys) {
+                    const group = document.getElementById(`group-modal-${key}`);
+                    if (group) group.style.display = event.target.checked ? 'block' : 'none';
+                }
+                if (id === 'enableDynamicPricing' && event.target.checked) {
+                    const dynamic = fields.find(field => field.id === 'modal-dynamicPricing');
+                    dynamic.onchange({ target: document.getElementById('modal-dynamicPricing') });
+                }
+            } });
+        for (const key of keys) {
+            const field = fields.find(candidate => candidate.id === `modal-${key}`);
+            if (!field) continue;
+            field.revealAfter = `modal-${id}`;
+            field.hidden = !enabled || field.hidden === true;
+        }
+    };
+    optionalToggle('enableDynamicPricing', 'Enable Dynamic Pricing', hasDynamicPricing,
+        ['dynamicPricing', 'minPrice', 'maxPrice', 'priceChange', 'buyPriceFormula', 'sellPriceFormula']);
+    fields.find(field => field.id === 'modal-dynamicPricing').label = 'Adjust prices with stock';
+    optionalToggle('enablePermission', 'Require Permission', !!item.permission, ['permission']);
+    optionalToggle('enableIdentifiers', 'Use Custom Item Keys', !!item.itemKey || !!item.variantKey, ['itemKey', 'variantKey']);
+    // Legacy inline values remain in the model for unchanged saves, not in the new assignment UI.
+    for (let index = fields.length - 1; index >= 0; index--) {
+        if (fields[index].id.startsWith('modal-campaign') &&
+            !['modal-campaignEnabled', 'modal-campaignKey'].includes(fields[index].id)) fields.splice(index, 1);
+    }
+
+    const revealedFields = {
+        enableLore: ['lore'],
+        enableEnchantments: ['enchantments'],
+        campaignEnabled: ['campaignKey'],
+        enableLimits: ['add-limit', 'limit', 'globalLimit', 'sellAddsToStock', 'allowSellStockOverflow',
+            'stockResetEnabled', 'showStock'],
+        enableCommands: ['commands', 'runAs', 'runCommandOnly'],
+        enableConditions: ['minPlayerLevel', 'maxPlayerLevel', 'requiredGamemode', 'allowedWorlds', 'deniedWorlds'],
+        stockResetEnabled: ['stockResetType', 'stockResetTime', 'stockResetInterval', 'stockResetDayOfWeek',
+            'stockResetDayOfMonth', 'stockResetMonth', 'stockResetDate', 'stockResetTimezone', 'showStockResetTimer']
+    };
+    for (const [toggle, keys] of Object.entries(revealedFields)) {
+        for (const key of keys) {
+            const field = fields.find(candidate => candidate.id === `modal-${key}`);
+            if (field) field.revealAfter = `modal-${toggle}`;
+        }
+    }
 
     openEditModal({
         titleHtml: `
@@ -2398,6 +2518,18 @@ function openShopItemModal(itemId) {
             </div>
         `,
         fields: fields,
+        sections: [
+            { title: 'Item & Appearance', fields: ['name', 'enableLore', 'enableEnchantments', 'slot', 'amount',
+                'spawnerMode', 'spawnerType', 'spawnerItem', 'potionType', 'potionLevel',
+                'headTextureMode', 'headTexture', 'headOwner'] },
+            { title: 'Pricing', fields: ['price', 'buyPricePerItem', 'sellPrice', 'sellPricePerItem',
+                'enableDynamicPricing', 'campaignEnabled'] },
+            { title: 'Stock & Reset', fields: ['enableLimits'] },
+            { title: 'Display Flags', fields: ['hideAttributes', 'hideAdditional', 'unstableTnt'] },
+            { title: 'Requirements', fields: ['requireName', 'requireLore', 'enablePermission', 'enableConditions'] },
+            { title: 'Actions', fields: ['enableCommands'] },
+            { title: 'Advanced', fields: ['enableIdentifiers'] }
+        ],
         extraActions: [
             {
                 id: 'modal-export-item-btn',
@@ -2421,10 +2553,11 @@ function openShopItemModal(itemId) {
         preview: {
             enabled: true,
             title: 'Item Preview',
-            render: (formData) => buildShopItemPreviewHtml(item, formData)
+            render: (formData) => buildShopItemPreviewHtml(item, { ...formData, 'modal-legacyCampaignValue': legacyCampaignValue })
         },
         onSave: (data) => {
             const beforeData = JSON.parse(JSON.stringify(item));
+            const beforeComparison = EditorYaml.itemSnapshot(item);
 
             const newMaterial = document.getElementById('modal-material')?.value.toUpperCase() || item.material;
             item.material = newMaterial;
@@ -2433,14 +2566,13 @@ function openShopItemModal(itemId) {
             item.sellPrice = parseFloat(data['modal-sellPrice']) || 0;
             item.buyPricePerItem = (data['modal-buyPricePerItem'] || 'per-item') === 'per-item';
             item.sellPricePerItem = (data['modal-sellPricePerItem'] || 'per-item') === 'per-item';
-            item.campaign = (data['modal-campaignKey'] || '').trim();
-            item.campaignEnabled = !!data['modal-campaignEnabled'];
-            item.campaignName = item.campaignEnabled ? (data['modal-campaignName'] || '').trim() : '';
-            item.campaignStart = item.campaignEnabled ? (data['modal-campaignStart'] || '').trim() : '';
-            item.campaignEnd = item.campaignEnabled ? (data['modal-campaignEnd'] || '').trim() : '';
-            item.campaignTimezone = item.campaignEnabled ? (data['modal-campaignTimezone'] || '').trim() : '';
-            item.campaignBuyMultiplier = item.campaignEnabled ? Math.max(0.01, parseFloat(data['modal-campaignBuyMultiplier']) || 1) : 1;
-            item.campaignSellMultiplier = item.campaignEnabled ? Math.max(0.01, parseFloat(data['modal-campaignSellMultiplier']) || 1) : 1;
+            if (!data['modal-campaignEnabled']) {
+                item.campaign = '';
+                item.campaignEnabled = false;
+            } else if (data['modal-campaignKey'] !== legacyCampaignValue) {
+                item.campaign = (data['modal-campaignKey'] || '').trim();
+                item.campaignEnabled = false;
+            }
             item.amount = parseInt(data['modal-amount']) || 1;
             item.lore = data['modal-enableLore'] ? data['modal-lore'].split('\n') : [];
             item.slot = parseInt(data['modal-slot']) || 0;
@@ -2504,12 +2636,12 @@ function openShopItemModal(itemId) {
             item.limit = data['modal-enableLimits'] ? (parseInt(data['modal-limit']) || 0) : 0;
             item.globalLimit = data['modal-enableLimits'] ? (parseInt(data['modal-globalLimit']) || 0) : 0;
 
-            item.dynamicPricing = data['modal-dynamicPricing'];
+            item.dynamicPricing = !!data['modal-enableDynamicPricing'] && !!data['modal-dynamicPricing'];
             item.minPrice = parseFloat(data['modal-minPrice']) || 0;
             item.maxPrice = parseFloat(data['modal-maxPrice']) || 0;
             item.priceChange = parseFloat(data['modal-priceChange']) || 0;
-            item.buyPriceFormula = (data['modal-buyPriceFormula'] || '').trim();
-            item.sellPriceFormula = (data['modal-sellPriceFormula'] || '').trim();
+            item.buyPriceFormula = data['modal-enableDynamicPricing'] ? (data['modal-buyPriceFormula'] || '').trim() : '';
+            item.sellPriceFormula = data['modal-enableDynamicPricing'] ? (data['modal-sellPriceFormula'] || '').trim() : '';
             item.commands = data['modal-enableCommands']
                 ? data['modal-commands'].split('\n').filter(line => line.trim() !== '')
                 : [];
@@ -2517,9 +2649,9 @@ function openShopItemModal(itemId) {
                 ? ((data['modal-runAs'] || 'console').toLowerCase() === 'player' ? 'player' : 'console')
                 : 'console';
             item.runCommandOnly = data['modal-enableCommands'] ? data['modal-runCommandOnly'] : true;
-            item.permission = data['modal-permission'] || '';
-            item.itemKey = (data['modal-itemKey'] || '').trim();
-            item.variantKey = (data['modal-variantKey'] || '').trim();
+            item.permission = data['modal-enablePermission'] ? data['modal-permission'] || '' : '';
+            item.itemKey = data['modal-enableIdentifiers'] ? (data['modal-itemKey'] || '').trim() : '';
+            item.variantKey = data['modal-enableIdentifiers'] ? (data['modal-variantKey'] || '').trim() : '';
             if (data['modal-enableConditions']) {
                 item.minPlayerLevel = parseInt(data['modal-minPlayerLevel']) || 0;
                 item.maxPlayerLevel = parseInt(data['modal-maxPlayerLevel']) || 0;
@@ -2533,14 +2665,37 @@ function openShopItemModal(itemId) {
                 item.allowedWorlds = [];
                 item.deniedWorlds = [];
             }
-            item.sellAddsToStock = !!data['modal-sellAddsToStock'];
-            item.allowSellStockOverflow = !!data['modal-allowSellStockOverflow'];
-            item.stockResetRule = readStockResetFromModal(data);
+            item.sellAddsToStock = data['modal-sellAddsToStock'] === '' ? null : data['modal-sellAddsToStock'] === 'true';
+            item.allowSellStockOverflow = data['modal-allowSellStockOverflow'] === '' ? null : data['modal-allowSellStockOverflow'] === 'true';
+            item.stockResetRule = readStockResetFromModal(data, 'modal-stockReset', item.stockResetRule);
             item.showStock = !!data['modal-showStock'];
             item.showStockResetTimer = !!data['modal-showStockResetTimer'];
 
+            // Hidden/disabled controls are not an instruction to erase configured options.
+            const changed = id => {
+                const field = fields.find(candidate => candidate.id === id);
+                return field && (field.type === 'checkbox' ? !!data[id] !== !!field.value
+                    : String(data[id] ?? '') !== String(field.value ?? ''));
+            };
+            const preserve = (property, dependencies, materialDependent = false) => {
+                if ((!materialDependent || beforeData.material === item.material) && !dependencies.some(changed)) {
+                    if (Object.hasOwn(beforeData, property)) item[property] = beforeData[property];
+                    else delete item[property];
+                }
+            };
+            for (const property of ['campaignName', 'campaignStart', 'campaignEnd', 'campaignTimezone', 'campaignBuyMultiplier', 'campaignSellMultiplier']) {
+                preserve(property, ['modal-campaignEnabled', `modal-${property}`]);
+            }
+            for (const property of ['commands', 'runAs', 'runCommandOnly']) preserve(property, ['modal-enableCommands', `modal-${property}`]);
+            preserve('lore', ['modal-enableLore', 'modal-lore']);
+            for (const property of ['spawnerType', 'spawnerItem', 'potionType', 'potionLevel', 'headTexture', 'headOwner']) {
+                preserve(property, [`modal-${property}`, 'modal-spawnerMode'], true);
+            }
+            preserve('stockResetRule', fields.filter(field => field.id.startsWith('modal-stockReset')).map(field => field.id));
+
             addActivityEntry('updated', 'shop-item', beforeData, JSON.parse(JSON.stringify(item)), {
-                shopFile: currentShopFile
+                shopFile: currentShopFile,
+                comparison: { before: beforeComparison, after: EditorYaml.itemSnapshot(item) }
             });
 
             renderItems();
@@ -2560,7 +2715,7 @@ function openShopItemModal(itemId) {
     setTimeout(() => {
         handleShopItemMaterialChange(item.material);
         updateHeadTextureInputUi();
-        updateStockResetInputUi();
+        updateItemStockInputUi();
     }, 0);
 }
 
@@ -2634,7 +2789,7 @@ function openShopSettingsModal() {
             currentShopSettings.availableTimes = data['modal-enableShopTimes'] ? (data['modal-shopTimes'] || '').trim() : '';
             currentShopSettings.sellAddsToStock = !!data['modal-shopSellAddsToStock'];
             currentShopSettings.allowSellStockOverflow = !!data['modal-shopAllowSellStockOverflow'];
-            currentShopSettings.stockResetRule = readStockResetFromModal(data);
+            currentShopSettings.stockResetRule = readStockResetFromModal(data, 'modal-stockReset', currentShopSettings.stockResetRule);
 
             addActivityEntry('updated', 'shop-settings', beforeData, JSON.parse(JSON.stringify(currentShopSettings)), {
                 shopFile: currentShopFile
@@ -2954,97 +3109,96 @@ function closeActivityLogModal() {
 }
 
 function openActivityDetailModal(entryId) {
-    const entry = activityLog.find(e => String(e.id) === String(entryId));
+    const entry = activityLog.find(item => String(item.id) === String(entryId));
     if (!entry) return;
 
     currentViewedEntry = entry;
     const modal = document.getElementById('activity-detail-modal');
     const title = document.getElementById('activity-detail-title');
     const content = document.getElementById('activity-detail-content');
-    const rollbackBtn = document.getElementById('rollback-btn');
+    title.textContent = getActivitySummary(entry);
+    const display = entry.target === 'shop-item' && entry.details?.comparison
+        ? entry.details.comparison : activityComparisonData(entry.beforeData, entry.afterData, entry.target);
+    const information = [EditorChangeView.context(entry), entry.username || 'Unknown',
+        new Date(entry.timestamp).toLocaleString()].filter(Boolean).join(' · ');
+    content.classList.add('change-detail-content');
+    content.replaceChildren(EditorChangeView.metadata(information, display.before, display.after),
+        EditorChangeView.comparison(display.before, display.after));
 
-    title.textContent = `Change Details: ${entry.action.toUpperCase()} ${entry.target}`;
-
-    // Generate diff view
-    let html = `
-        <div style="background: rgba(0, 0, 0, 0.2); border-radius: 12px; padding: 16px; margin-bottom: 20px; border: 1px solid rgba(102, 126, 234, 0.2);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                <div style="color: rgba(200, 210, 225, 0.7); font-size: 0.85em;">Action: <strong style="color: #fff;">${entry.action.toUpperCase()}</strong></div>
-                <div style="color: rgba(200, 210, 225, 0.7); font-size: 0.85em;">Target: <strong style="color: #fff;">${entry.target}</strong></div>
-                <div style="color: rgba(200, 210, 225, 0.7); font-size: 0.85em;">Time: <strong style="color: #fff;">${new Date(entry.timestamp).toLocaleString()}</strong></div>
-            </div>
-        </div>
-    `;
-
-    if (entry.action === 'deleted') {
-        html += `
-            <div style="margin-bottom: 20px;">
-                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                    <span style="font-size: 1.2em;">🗑️</span>
-                    <h3 style="margin: 0; color: rgba(255, 107, 107, 0.9); font-size: 1em; font-weight: 700;">DELETED DATA</h3>
-                </div>
-                <div style="background: rgba(255, 107, 107, 0.1); border: 1px solid rgba(255, 107, 107, 0.3); border-radius: 10px; padding: 14px;">
-                    <pre style="margin: 0; color: rgba(220, 230, 245, 0.85); font-size: 0.85em; white-space: pre-wrap; word-wrap: break-word; font-family: 'Courier New', monospace;">${escapeHtml(JSON.stringify(entry.beforeData, null, 2))}</pre>
-                </div>
-            </div>
-        `;
-    } else if (entry.action === 'created') {
-        html += `
-            <div style="margin-bottom: 20px;">
-                <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                    <span style="font-size: 1.2em;">➕</span>
-                    <h3 style="margin: 0; color: rgba(0, 230, 118, 0.9); font-size: 1em; font-weight: 700;">CREATED DATA</h3>
-                </div>
-                <div style="background: rgba(0, 230, 118, 0.1); border: 1px solid rgba(0, 230, 118, 0.3); border-radius: 10px; padding: 14px;">
-                    <pre style="margin: 0; color: rgba(220, 230, 245, 0.85); font-size: 0.85em; white-space: pre-wrap; word-wrap: break-word; font-family: 'Courier New', monospace;">${escapeHtml(JSON.stringify(entry.afterData, null, 2))}</pre>
-                </div>
-            </div>
-        `;
-    } else {
-        html += `
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px;">
-                <div>
-                    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                        <span style="font-size: 1.2em;">📋</span>
-                        <h3 style="margin: 0; color: rgba(255, 107, 107, 0.9); font-size: 1em; font-weight: 700;">BEFORE</h3>
-                    </div>
-                    <div style="background: rgba(255, 107, 107, 0.1); border: 1px solid rgba(255, 107, 107, 0.3); border-radius: 10px; padding: 14px; height: 400px; overflow-y: auto;">
-                        <pre style="margin: 0; color: rgba(220, 230, 245, 0.85); font-size: 0.85em; white-space: pre-wrap; word-wrap: break-word; font-family: 'Courier New', monospace;">${escapeHtml(JSON.stringify(entry.beforeData, null, 2))}</pre>
-                    </div>
-                </div>
-
-                <div>
-                    <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
-                        <span style="font-size: 1.2em;">📋</span>
-                        <h3 style="margin: 0; color: rgba(0, 230, 118, 0.9); font-size: 1em; font-weight: 700;">AFTER</h3>
-                    </div>
-                    <div style="background: rgba(0, 230, 118, 0.1); border: 1px solid rgba(0, 230, 118, 0.3); border-radius: 10px; padding: 14px; height: 400px; overflow-y: auto;">
-                        <pre style="margin: 0; color: rgba(220, 230, 245, 0.85); font-size: 0.85em; white-space: pre-wrap; word-wrap: break-word; font-family: 'Courier New', monospace;">${escapeHtml(JSON.stringify(entry.afterData, null, 2))}</pre>
-                    </div>
-                </div>
-            </div>
-
-            <div style="background: rgba(255, 215, 0, 0.1); border: 1px solid rgba(255, 215, 0, 0.3); border-radius: 10px; padding: 14px;">
-                <div style="font-weight: 700; margin-bottom: 8px; color: rgba(255, 215, 0, 0.9); font-size: 0.9em;">📊 CHANGES DETECTED</div>
-                ${generateChangeSummary(entry.beforeData, entry.afterData)}
-            </div>
-        `;
-    }
-
-    content.innerHTML = html;
-
-    // Rollback is now fully supported
-    rollbackBtn.style.display = 'flex';
-
-    const animationsDisabled = document.body.classList.contains('no-animations');
+    const rollback = document.getElementById('rollback-btn');
+    rollback.style.display = 'flex';
     document.body.style.overflow = 'hidden';
     modal.style.display = 'flex';
-
     const modalBox = modal.querySelector('.modal-box');
-    if (modalBox && !animationsDisabled) {
-        modalBox.style.animation = 'bounceIn 0.5s cubic-bezier(0.68, -0.55, 0.265, 1.55)';
-    } else if (modalBox) {
-        modalBox.style.animation = 'none';
+    if (modalBox) modalBox.style.animation = 'none';
+}
+
+function formatActivityYaml(data) {
+    if (data == null) return '# No data\n';
+    const value = data && typeof data === 'object' && Object.hasOwn(data, 'fileName') && Object.hasOwn(data, 'content') ? data.content : data;
+    // Invalid historical YAML is already a source string, not an object to wrap again.
+    return typeof value === 'string' ? value : EditorYaml.stringify(value);
+}
+
+function activityComparisonData(before, after, target) {
+    if (target === 'shop-item' && typeof before?.content !== 'string' && typeof after?.content !== 'string') {
+        return { before: EditorYaml.historyItemData(before), after: EditorYaml.historyItemData(after) };
+    }
+    if (typeof before?.content !== 'string' && typeof after?.content !== 'string') return { before, after };
+    const canonical = value => Array.isArray(value) ? value.map(canonical)
+        : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+    const equal = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+    const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+    const changedRows = (left, right) => {
+        const available = new Map();
+        right.forEach((row, index) => {
+            const key = JSON.stringify(canonical(row));
+            if (!available.has(key)) available.set(key, []);
+            available.get(key).push(index);
+        });
+        const pairs = [];
+        const removed = new Set(left.map((_, index) => index));
+        const added = new Set(right.map((_, index) => index));
+        left.forEach((row, index) => {
+            const matches = available.get(JSON.stringify(canonical(row)));
+            if (matches?.length) {
+                const other = matches.shift();
+                removed.delete(index);
+                added.delete(other);
+                pairs.push([index, other]);
+            }
+        });
+        // Relative order changes matter; simple insertion/deletion shifts do not.
+        const prefixMax = [], suffixMin = [];
+        pairs.forEach((pair, index) => { prefixMax[index] = Math.max(pair[1], prefixMax[index - 1] ?? -1); });
+        for (let index = pairs.length - 1; index >= 0; index--) suffixMin[index] = Math.min(pairs[index][1], suffixMin[index + 1] ?? Infinity);
+        pairs.forEach(([oldIndex, newIndex], index) => {
+            if ((prefixMax[index - 1] ?? -1) > newIndex || (suffixMin[index + 1] ?? Infinity) < newIndex) {
+                removed.add(oldIndex);
+                added.add(newIndex);
+            }
+        });
+        return { before: left.filter((_, index) => removed.has(index)), after: right.filter((_, index) => added.has(index)) };
+    };
+    const project = (left, right, path = []) => {
+        if (Array.isArray(left) && Array.isArray(right)) return changedRows(left, right);
+        if (!mapping(left) || !mapping(right)) return { before: left, after: right };
+        const previous = [], next = [];
+        for (const key of new Set([...Object.keys(left), ...Object.keys(right)])) {
+            if (equal(left[key], right[key])) continue;
+            const values = path.at(-1) === 'items' ? { before: left[key], after: right[key] }
+                : project(left[key], right[key], [...path, key]);
+            if (values.before !== undefined) previous.push([key, values.before]);
+            if (values.after !== undefined) next.push([key, values.after]);
+        }
+        return { before: Object.fromEntries(previous), after: Object.fromEntries(next) };
+    };
+    try {
+        const content = project(before ? EditorYaml.parse(before.content || '') : null, after ? EditorYaml.parse(after.content || '') : null);
+        return { before: before ? { fileName: before.fileName, content: content.before } : null,
+            after: after ? { fileName: after.fileName, content: content.after } : null };
+    } catch {
+        return { before, after };
     }
 }
 
@@ -3161,6 +3315,7 @@ function closeActivityDetailModal() {
 }
 
 async function rollbackChange() {
+    if (EditorRevisions.hasPending()) { EditorRevisions.open(); return; }
     if (!currentViewedEntry) return;
     const entry = currentViewedEntry;
 
@@ -3168,7 +3323,9 @@ async function rollbackChange() {
     if (!confirmed) return;
 
     try {
-        const response = await fetch(`api/activity-log/rollback`, {
+        const file = entry.details?.fileName || entry.afterData?.fileName || entry.beforeData?.fileName;
+        const restored = entry.action === 'created' ? null : entry.beforeData?.content;
+        const response = await EditorDrafts.request(`api/activity-log/rollback`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
@@ -3177,7 +3334,7 @@ async function rollbackChange() {
             body: JSON.stringify({
                 id: Number(entry.id)
             })
-        });
+        }, file, restored);
         if (!response.ok) {
             const data = await response.json().catch(() => ({}));
             throw new Error(data.message || data.error || `HTTP error! status: ${response.status}`);
@@ -3188,48 +3345,22 @@ async function rollbackChange() {
         closeActivityDetailModal();
         closeActivityLogModal();
         refreshActivityLog();
-        showToast(t('web-editor.modals.rollback-success', 'Action rolled back successfully'), 'success');
+        showToast('History version restored to draft', 'success');
     } catch (error) {
         console.error('Rollback failed:', error);
+        if (error.isSaveConflict) return;
         showAlert(t('web-editor.modals.rollback-failed', 'Rollback failed') + ': ' + error.message, 'error');
     }
 }
 
 async function refreshActivityLog() {
     await loadActivityLog();
-
     const container = document.getElementById('activity-log-container');
     const emptyState = document.getElementById('activity-log-empty');
     if (!container) return;
-
-    if (activityLog.length === 0) {
-        container.innerHTML = '';
-        if (emptyState) emptyState.style.display = 'block';
-        return;
-    }
-
-    if (emptyState) emptyState.style.display = 'none';
-
-    const sortedActivity = [...activityLog].sort((a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime());
-    let html = '';
-    sortedActivity.forEach(entry => {
-        const timeAgo = getTimeAgo(entry.timestamp);
-        const icon = entry.action === 'created' ? '➕' : entry.action === 'updated' ? '✏️' : '🗑️';
-        const color = entry.action === 'created' ? 'var(--activity-created-bg)' : entry.action === 'updated' ? 'var(--activity-updated-bg)' : 'var(--activity-deleted-bg)';
-        const borderColor = entry.action === 'created' ? 'var(--activity-created-border)' : entry.action === 'updated' ? 'var(--activity-updated-border)' : 'var(--activity-deleted-border)';
-
-        html += `
-            <div class="shop-item" style="margin-bottom: 10px; background: ${color}; border-color: ${borderColor}; cursor: pointer;" onclick="openActivityDetailModal(${escapeHtml(JSON.stringify(entry.id))})">
-                <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
-                    <div style="font-size: 1.2em; flex-shrink: 0;">${icon}</div>
-                    <div style="flex: 1; min-width: 0;">
-                        <div style="font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(getActivitySummary(entry))}</div>
-                        <div style="font-size: 0.8em; color: rgba(255,255,255,0.6);">${entry.username || 'Unknown'} • ${timeAgo} • ${escapeHtml(entry.target || 'unknown')}</div>
-                    </div>
-                    <div style="font-size: 1.2em; opacity: 0.5;">🔍</div>
-                </div>
-            </div>
-        `;
-    });
-    container.innerHTML = html;
+    container.replaceChildren();
+    if (emptyState) emptyState.style.display = activityLog.length ? 'none' : 'block';
+    const sorted = [...activityLog].sort((left, right) =>
+        new Date(right.timestamp || 0).getTime() - new Date(left.timestamp || 0).getTime());
+    for (const entry of sorted) container.append(EditorChangeView.historyRow(entry));
 }

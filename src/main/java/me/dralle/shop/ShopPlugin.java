@@ -1,11 +1,7 @@
 package me.dralle.shop;
 
-import me.dralle.shop.commands.CustomCommandLoadResult;
-import me.dralle.shop.commands.CustomCommandRegistry;
-import me.dralle.shop.commands.CustomCommandRepository;
-import me.dralle.shop.commands.CustomSellAllService;
-import me.dralle.shop.data.DataManager;
-import me.dralle.shop.data.ShopStateRepository;
+import me.dralle.shop.commands.*;
+import me.dralle.shop.data.*;
 import me.dralle.shop.economy.EconomyHook;
 import me.dralle.shop.gui.*;
 import me.dralle.shop.items.CustomItemManager;
@@ -49,8 +45,12 @@ public class ShopPlugin extends JavaPlugin {
     private MessageManager messages;
     private ShopFileManager shopFileManager;
     private DataManager dataManager;
+    private TransactionLedger transactionLedger;
+    private RefundRecovery refundRecovery;
     private ShopManager shopManager;
     private GenericShopGui genericShopGui;
+    private me.dralle.shop.discovery.ItemDiscoveryService itemDiscovery;
+    private me.dralle.shop.gui.ItemDiscoveryMenu itemDiscoveryMenu;
     private BulkSellMenu bulkSellMenu;
     private EconomyHook economy;
     private MetricsWrapper metricsWrapper;
@@ -164,12 +164,22 @@ public class ShopPlugin extends JavaPlugin {
         // managers
         this.messages = new MessageManager(this);
         this.dataManager = new DataManager(this);
+        try {
+            this.transactionLedger = new TransactionLedger(new File(getDataFolder(), "transactions.db"));
+            this.refundRecovery = new RefundRecovery(new File(getDataFolder(), "refunds.db"));
+        } catch (java.sql.SQLException failure) {
+            getLogger().log(java.util.logging.Level.SEVERE, "Cannot initialize transaction or refund store", failure);
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
         startDataFlushTask();
         this.shopFileManager = new ShopFileManager(this); // Initialize before ShopManager
         this.shopManager = new ShopManager(this);
         logCompileValidationSummary(this.shopManager);
         this.economy = new EconomyHook(this);
         this.genericShopGui = new GenericShopGui(this);
+        this.itemDiscovery = new me.dralle.shop.discovery.ItemDiscoveryService(this);
+        this.itemDiscoveryMenu = new me.dralle.shop.gui.ItemDiscoveryMenu(this, itemDiscovery);
         this.bulkSellMenu = new BulkSellMenu(this);
         this.discordWebhook = new me.dralle.shop.util.DiscordWebhook(this);
         this.stockResetService = new StockResetService(this);
@@ -182,6 +192,7 @@ public class ShopPlugin extends JavaPlugin {
         // listeners
         getServer().getPluginManager().registerEvents(new MainMenu(this), this);
         getServer().getPluginManager().registerEvents(this.genericShopGui, this);
+        getServer().getPluginManager().registerEvents(this.itemDiscoveryMenu, this);
         getServer().getPluginManager().registerEvents(this.bulkSellMenu, this);
         getServer().getPluginManager().registerEvents(new PurchaseMenu(this), this);
         getServer().getPluginManager().registerEvents(new SellMenu(this), this);
@@ -200,6 +211,32 @@ public class ShopPlugin extends JavaPlugin {
             shopCommand.setExecutor((sender, cmd, label, args) -> {
             if (args.length == 0 && !canUseBaseShop(sender)) {
                 sender.sendMessage(getMessages().getMessage("no-permission"));
+                return true;
+            }
+
+            // /shop refunds
+            if (args.length > 0 && args[0].equalsIgnoreCase("refunds")) {
+                return new RefundRecoveryCommand(this).execute(sender, args);
+            }
+            // /shop ledger
+            if (args.length > 0 && args[0].equalsIgnoreCase("ledger")) {
+                return new TransactionLedgerCommand(this).execute(sender, args);
+            }
+            if (args.length > 0 && List.of("search", "favorites", "recent").contains(args[0].toLowerCase(Locale.ROOT))) {
+                if (!(sender instanceof Player player)) {
+                    sender.sendMessage(getMessages().getMessage("player-only"));
+                    return true;
+                }
+                if (!canUseBaseShop(sender)) {
+                    sender.sendMessage(getMessages().getMessage("no-permission"));
+                    return true;
+                }
+                String action = args[0].toLowerCase(Locale.ROOT);
+                var mode = action.equals("favorites") ? me.dralle.shop.discovery.ItemDiscoveryService.Mode.FAVORITES
+                        : action.equals("recent") ? me.dralle.shop.discovery.ItemDiscoveryService.Mode.RECENT
+                        : me.dralle.shop.discovery.ItemDiscoveryService.Mode.SEARCH;
+                String query = action.equals("search") && args.length > 1 ? String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length)) : "";
+                itemDiscoveryMenu.open(player, mode, query, 1);
                 return true;
             }
 
@@ -232,7 +269,7 @@ public class ShopPlugin extends JavaPlugin {
                 }
 
                 Player p = (Player) sender;
-                if (!p.hasPermission("geniusshop.admin") && !p.hasPermission("shop.admin") && !p.isOp()) {
+                if (!me.dralle.shop.api.EditorPermissions.of(p).access()) {
                     sender.sendMessage(getMessages().getMessage("editor-no-permission"));
                     return true;
                 }
@@ -535,7 +572,7 @@ public class ShopPlugin extends JavaPlugin {
                     return true;
                 }
                 runPriceValidation(sender);
-                return true;
+                return new me.dralle.shop.commands.PriceSimulationCommand(this).execute(sender, args);
             }
 
             // /shop (open main menu)
@@ -625,6 +662,8 @@ public class ShopPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (itemDiscoveryMenu != null) itemDiscoveryMenu.shutdown();
+        if (itemDiscovery != null) itemDiscovery.shutdown();
         if (dataFlushTaskId != -1) {
             getServer().getScheduler().cancelTask(dataFlushTaskId);
             dataFlushTaskId = -1;
@@ -644,8 +683,22 @@ public class ShopPlugin extends JavaPlugin {
         if (dataManager != null) {
             dataManager.close();
         }
+        if (transactionLedger != null) {
+            try {
+                transactionLedger.close();
+            } catch (java.sql.SQLException failure) {
+                getLogger().log(java.util.logging.Level.WARNING, "Failed to close transaction ledger", failure);
+            }
+        }
         if (errorFileLogger != null) {
             errorFileLogger.stop();
+        }
+        if (refundRecovery != null) {
+            try {
+                refundRecovery.close();
+            } catch (java.sql.SQLException failure) {
+                getLogger().log(java.util.logging.Level.WARNING, "Failed to close refund store", failure);
+            }
         }
         
         try {
@@ -670,12 +723,20 @@ public class ShopPlugin extends JavaPlugin {
      * and rebuild managers so already-registered GUIs see new data.
      */
     public void reloadPlugin() {
+        reloadPlugin(false);
+    }
+
+    public void reloadPublishedConfiguration() {
+        reloadPlugin(true);
+    }
+
+    private void reloadPlugin(boolean publishing) {
         if (!getServer().isPrimaryThread()) {
-            awaitServerThreadReload(this::reloadPlugin);
+            awaitServerThreadReload(() -> reloadPlugin(publishing));
             return;
         }
         // smart updater
-        ConfigUpdater.update(this, "config.yml");
+        if (!publishing) ConfigUpdater.update(this, "config.yml");
         reloadConfig();
         if (this.errorFileLogger == null) {
             this.errorFileLogger = new ErrorFileLogger(this);
@@ -684,8 +745,10 @@ public class ShopPlugin extends JavaPlugin {
         startDataFlushTask();
         
         String lang = getConfig().getString("language", "en_US");
-        ConfigUpdater.update(this, "languages/" + lang + ".yml");
-        ConfigUpdater.update(this, "discord.yml");
+        if (!publishing) {
+            ConfigUpdater.update(this, "languages/" + lang + ".yml");
+            ConfigUpdater.update(this, "discord.yml");
+        }
 
         // Reload menu configurations
         this.menuManager.reload();
@@ -696,7 +759,7 @@ public class ShopPlugin extends JavaPlugin {
 
         // rebuild managers
         this.messages = new MessageManager(this);
-        this.shopFileManager = new ShopFileManager(this); // Reload shop files
+        this.shopFileManager = new ShopFileManager(this, !publishing);
         this.shopManager = new ShopManager(this);
         logCompileValidationSummary(this.shopManager);
 
@@ -781,7 +844,7 @@ public class ShopPlugin extends JavaPlugin {
             // Fallback to en_US if configured language is missing
             langFile = new File(getDataFolder(), "languages/en_US.yml");
         }
-        this.messagesConfig = YamlConfiguration.loadConfiguration(langFile);
+        this.messagesConfig = me.dralle.shop.util.YamlUtil.loadUtf8(langFile);
 
         // Load gui.yml only if it exists (legacy support - menu configs are now in menus/ folder)
         File guiFile = new File(getDataFolder(), "gui.yml");
@@ -942,6 +1005,56 @@ public class ShopPlugin extends JavaPlugin {
         return dataManager;
     }
 
+    public TransactionLedger getTransactionLedger() {
+        return transactionLedger;
+    }
+
+    public void recordTransaction(Player player, TransactionEntry.Type type, String shop, String item, int quantity, double total) {
+        recordTransaction(java.util.UUID.randomUUID(), player, type, shop, item, quantity, total);
+    }
+
+    public void recordTransaction(java.util.UUID id, Player player, TransactionEntry.Type type, String shop, String item, int quantity, double total) {
+        recordTransactions(id, player, type, List.of(new TransactionEntry.Line(shop, item, quantity, total)));
+    }
+
+    public RefundRecovery getRefundRecovery() { return refundRecovery; }
+
+    public EconomyHook.EconomyOperationResult refundFailedPurchase(java.util.UUID id, Player player, double amount, String reason) {
+        try {
+            return refundRecovery.automatic(id, player, amount, reason, economy);
+        } catch (java.sql.SQLException | RuntimeException failure) {
+            getLogger().log(java.util.logging.Level.SEVERE, "Cannot save refund " + id + " for " + player.getUniqueId()
+                    + " amount=" + amount + " reason=" + reason, failure);
+            return new EconomyHook.EconomyOperationResult(false, "Refund persistence failed; inspect server log and case " + id, true);
+        }
+    }
+
+    public void recordTransactions(Player player, TransactionEntry.Type type, List<TransactionEntry.Line> lines) {
+        recordTransactions(java.util.UUID.randomUUID(), player, type, lines);
+    }
+
+    /** Retrying the same operation requires the same ordered lines; their record IDs stay stable. */
+    public void recordTransactions(java.util.UUID operationId, Player player, TransactionEntry.Type type, List<TransactionEntry.Line> lines) {
+        List<TransactionEntry> entries = new java.util.ArrayList<>();
+        try {
+            java.util.Objects.requireNonNull(operationId, "operationId");
+            java.time.Instant now = java.time.Instant.now();
+            for (int index = 0; index < lines.size(); index++) {
+                var line = lines.get(index);
+                var id = java.util.UUID.nameUUIDFromBytes((operationId + ":" + index).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                entries.add(new TransactionEntry(id, operationId, now, player.getUniqueId(), player.getName(), type,
+                        line.shop() == null ? "" : line.shop(), line.item() == null ? "" : line.item(),
+                        line.quantity(), line.total() / line.quantity(), line.total()));
+            }
+            if (transactionLedger == null) throw new IllegalStateException("Transaction ledger is unavailable");
+            transactionLedger.append(entries);
+        } catch (java.sql.SQLException | RuntimeException failure) {
+            // The trade is already completed; a logging failure must not cause another payment.
+            getLogger().log(java.util.logging.Level.SEVERE, "Could not persist completed transaction operation " + operationId
+                    + "; player=" + player + "; type=" + type + "; source lines=" + lines + "; prepared records=" + entries, failure);
+        }
+    }
+
     public ShopStateRepository getStateRepository() {
         return dataManager;
     }
@@ -971,6 +1084,9 @@ public class ShopPlugin extends JavaPlugin {
     public GenericShopGui getGenericShopGui() {
         return genericShopGui;
     }
+
+    public me.dralle.shop.discovery.ItemDiscoveryService getItemDiscovery() { return itemDiscovery; }
+    public me.dralle.shop.gui.ItemDiscoveryMenu getItemDiscoveryMenu() { return itemDiscoveryMenu; }
 
     public BulkSellMenu getBulkSellMenu() {
         return bulkSellMenu;
@@ -1017,16 +1133,27 @@ public class ShopPlugin extends JavaPlugin {
             if (canUseReload(sender)) options.add("reload");
             if (canUseEditor(sender)) options.add("editor");
             if (sender instanceof Player) options.add("confirmlogin");
+            if (sender instanceof Player && canUseBaseShop(sender)) options.addAll(List.of("search", "favorites", "recent"));
             if (canUseSell(sender)) options.add("sell");
             if (canUseWiki(sender)) options.add("wiki");
             if (canUseResetStock(sender)) options.add("resetstock");
             if (canUseValidatePrices(sender)) options.add("validate-prices");
             if (canUseExportItem(sender)) options.add("exportitem");
             if (sender.hasPermission("geniusshop.giveitem")) options.add("giveitem");
+            if (sender.hasPermission("geniusshop.ledger") || hasAdminAccess(sender)) options.add("ledger");
+            if (sender.hasPermission("geniusshop.refunds") || hasAdminAccess(sender)) options.add("refunds");
             return filterByPrefix(options, args[0]);
         }
 
         String sub = args[0].toLowerCase(Locale.ROOT);
+        if (sub.equals("refunds") && (sender.hasPermission("geniusshop.refunds") || hasAdminAccess(sender))) {
+            if (args.length == 2) return filterByPrefix(List.of("list", "inspect", "retry", "review"), args[1]);
+            if (args.length == 4 && args[1].equalsIgnoreCase("review")) return filterByPrefix(List.of("paid", "unpaid"), args[3]);
+            return Collections.emptyList();
+        }
+        if (sub.equals("ledger") && (sender.hasPermission("geniusshop.ledger") || hasAdminAccess(sender))) {
+            return filterByPrefix(List.of("player=", "shop=", "item=", "type=PURCHASE", "type=SALE", "type=WAND_SALE", "from=", "to=", "page=1"), args[args.length - 1]);
+        }
         if (sub.equals("giveitem") && sender.hasPermission("geniusshop.giveitem")) {
             if (args.length == 2) return filterByPrefix(getServer().getOnlinePlayers().stream().map(Player::getName).toList(), args[1]);
             if (args.length == 3 && customItemManager != null) return filterByPrefix(new ArrayList<>(customItemManager.getIds()), args[2]);
@@ -1081,7 +1208,7 @@ public class ShopPlugin extends JavaPlugin {
     private boolean canUseEditor(CommandSender sender) {
         if (!(sender instanceof Player)) return false;
         if (!getConfig().getBoolean("api.enable-editor-command", true)) return false;
-        return hasAdminAccess(sender);
+        return me.dralle.shop.api.EditorPermissions.of(sender).access();
     }
 
     private boolean canUseSell(CommandSender sender) {
@@ -1309,4 +1436,3 @@ public class ShopPlugin extends JavaPlugin {
         }
     }
 }
-

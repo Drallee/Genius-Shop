@@ -38,9 +38,19 @@ class ContainerSaleTest {
         sale(true, false, 420D);
     }
 
+    @Test
+    void ordinaryContainerSaleUsesSaleType() {
+        sale(true, true, 420D, null);
+    }
+
     private void sale(boolean campaigns, boolean depositSucceeds, double expected) {
+        sale(campaigns, depositSucceeds, expected, "wand");
+    }
+
+    private void sale(boolean campaigns, boolean depositSucceeds, double expected, String wand) {
         ShopPlugin plugin = mock(ShopPlugin.class, RETURNS_DEEP_STUBS);
         Player player = mock(Player.class);
+        when(player.spigot()).thenReturn(mock(Player.Spigot.class));
         Inventory inventory = mock(Inventory.class);
         ShopItem item = mock(ShopItem.class);
         ItemStack stack = mock(ItemStack.class);
@@ -50,9 +60,13 @@ class ContainerSaleTest {
         YamlConfiguration config = new YamlConfiguration();
         config.set("economy-safety.enabled", false);
         when(plugin.getConfig()).thenReturn(config);
+        when(plugin.getEconomy().isReady()).thenReturn(true);
         when(plugin.getMessages().getMessage(anyString())).thenReturn("summary %amount% %price%");
         when(plugin.formatCurrency(anyDouble())).thenAnswer(invocation -> String.valueOf((double) invocation.getArgument(0)));
         when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        org.bukkit.World world = mock(org.bukkit.World.class);
+        when(world.getName()).thenReturn("world");
+        when(player.getWorld()).thenReturn(world);
         when(inventory.getStorageContents()).thenAnswer(invocation -> contents.clone());
         when(inventory.getItem(0)).thenAnswer(invocation -> contents[0]);
         doAnswer(invocation -> { contents[0] = invocation.getArgument(1); return null; }).when(inventory).setItem(eq(0), any());
@@ -62,6 +76,7 @@ class ContainerSaleTest {
         doAnswer(invocation -> { amount.set(invocation.getArgument(0)); return null; }).when(stack).setAmount(anyInt());
         when(stack.clone()).thenReturn(original);
         when(original.getAmount()).thenReturn(3);
+        when(original.clone()).thenReturn(original);
         when(stack.isSimilar(original)).thenReturn(true);
         when(item.getMaterial()).thenReturn(Material.STONE);
         when(item.getUniqueKey()).thenReturn("stone");
@@ -83,7 +98,7 @@ class ContainerSaleTest {
                     .thenAnswer(invocation -> (double) invocation.getArgument(2) * 2D);
             campaign.when(() -> CampaignUtil.getActiveSellMultiplier(any(), eq(item))).thenReturn(2D);
 
-            assertEquals(depositSucceeds, new CustomSellAllService(plugin).sellContainer(player, inventory, null, 1.5, campaigns, "wand"));
+            assertEquals(depositSucceeds, new CustomSellAllService(plugin).sellContainer(player, inventory, null, 1.5, campaigns, wand));
 
             verify(plugin.getEconomy()).tryDeposit(player, expected);
             if (depositSucceeds) {
@@ -91,12 +106,17 @@ class ContainerSaleTest {
                 verify(plugin.getDataManager()).incrementPlayerCount(player.getUniqueId(), "stone", 2);
                 verify(plugin.getDataManager()).incrementGlobalCount("stone", -2);
                 assertEquals(2, plugin.itemsSold);
+            verify(plugin).recordTransactions(any(java.util.UUID.class), eq(player), eq(wand == null ? me.dralle.shop.data.TransactionEntry.Type.SALE : me.dralle.shop.data.TransactionEntry.Type.WAND_SALE),
+                        argThat(lines -> lines.size() == 1 && lines.getFirst().shop().equals("blocks")
+                                && lines.getFirst().item().equals("stone") && lines.getFirst().quantity() == 2
+                                && lines.getFirst().total() == expected));
             } else {
                 assertSame(original, contents[0]);
                 assertEquals(3, contents[0].getAmount());
                 verify(plugin.getDataManager(), never()).incrementPlayerCount(any(), anyString(), anyInt());
                 verify(plugin.getDataManager(), never()).incrementGlobalCount(anyString(), anyInt());
                 assertEquals(0, plugin.itemsSold);
+            verify(plugin, never()).recordTransactions(any(java.util.UUID.class), any(), any(), anyList());
             }
             verify(player, never()).getInventory();
             if (!campaigns) campaign.verifyNoInteractions();

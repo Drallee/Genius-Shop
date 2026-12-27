@@ -19,6 +19,7 @@ class PurchaseMenuSafetyTest {
     @Test
     void inflatedIronBlockPriceIsBlockedAgainstConfiguredBaseBeforeWithdrawal() throws Exception {
         ShopPlugin plugin = mock(ShopPlugin.class, RETURNS_DEEP_STUBS);
+        when(plugin.getItemDiscovery()).thenReturn(null);
         Player player = mock(Player.class, RETURNS_DEEP_STUBS);
         ShopItem item = mock(ShopItem.class);
         ShopData shop = mock(ShopData.class);
@@ -49,11 +50,14 @@ class PurchaseMenuSafetyTest {
         verify(plugin.getEconomy(), never()).tryWithdraw(any(), anyDouble());
         verify(plugin.getDataManager(), never()).incrementGlobalCount(anyString(), anyInt());
         verify(player, never()).getInventory();
+        verify(plugin, never()).recordTransactions(any(java.util.UUID.class), any(), any(), anyList());
+        verify(plugin, never()).refundFailedPurchase(any(), any(), anyDouble(), any());
     }
 
     @Test
     void fullInventoryIsRejectedBeforeWithdrawalCommandsAndStockChanges() throws Exception {
         ShopPlugin plugin = mock(ShopPlugin.class, RETURNS_DEEP_STUBS);
+        when(plugin.getItemDiscovery()).thenReturn(null);
         Player player = mock(Player.class, RETURNS_DEEP_STUBS);
         ItemStack template = mock(ItemStack.class);
         ItemStack occupied = mock(ItemStack.class);
@@ -89,6 +93,8 @@ class PurchaseMenuSafetyTest {
         verify(plugin.getDataManager(), never()).incrementGlobalCount(anyString(), anyInt());
         verify(plugin.getDataManager(), never()).incrementPlayerCount(any(), anyString(), anyInt());
         verify(player.getInventory(), never()).addItem(any(ItemStack[].class));
+        verify(plugin, never()).recordTransactions(any(java.util.UUID.class), any(), any(), anyList());
+        verify(plugin, never()).refundFailedPurchase(any(), any(), anyDouble(), any());
     }
 
     private void finalizePurchase(ShopPlugin plugin, Player player, String itemKey, int amount, double price) throws Exception {

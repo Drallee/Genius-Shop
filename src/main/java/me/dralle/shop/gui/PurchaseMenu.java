@@ -2,6 +2,7 @@ package me.dralle.shop.gui;
 
 import me.dralle.shop.ShopPlugin;
 import me.dralle.shop.economy.EconomyHook;
+import me.dralle.shop.economy.TransactionService;
 import me.dralle.shop.economy.TransactionSafetyGuard;
 import me.dralle.shop.model.ShopData;
 import me.dralle.shop.model.ShopItem;
@@ -41,6 +42,7 @@ public class PurchaseMenu implements Listener {
     public static void open(Player player, ShopItem item, String shopKey, int shopPage) {
         ShopPlugin plugin = ShopPlugin.getInstance();
         ShopData shop = shopKey != null ? plugin.getShopManager().getShop(shopKey) : null;
+        if (plugin.getItemDiscovery() != null) plugin.getItemDiscovery().bindTrade(player, "buy", shopKey, item);
 
         if (item.getHeadTexture() != null && !item.getHeadTexture().isEmpty()) {
             player.setMetadata("buy.headTexture", new FixedMetadataValue(plugin, item.getHeadTexture()));
@@ -96,16 +98,11 @@ public class PurchaseMenu implements Listener {
     }
 
     private static double calculatePrice(ShopData shop, ShopItem item) {
-        double currentPrice = PriceFormulaUtil.resolveBuyBasePrice(ShopPlugin.getInstance(), item);
-        return CampaignUtil.applyBuyCampaign(shop, item, currentPrice);
+        return TransactionService.price(ShopPlugin.getInstance(), shop, item, true, true, 1D).unit();
     }
 
     private static double calculateTransactionTotal(double unitPrice, int quantity, boolean pricePerItem, int priceUnitAmount) {
-        if (pricePerItem) {
-            return unitPrice * quantity;
-        }
-        int safeUnitAmount = Math.max(1, priceUnitAmount);
-        return unitPrice * (quantity / (double) safeUnitAmount);
+        return TransactionService.total(unitPrice, quantity, pricePerItem, priceUnitAmount);
     }
 
     private static String applyStockPlaceholders(ShopPlugin plugin, Player player, String line, String itemKey, int limit, int globalLimit) {
@@ -706,41 +703,16 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
 
         ShopPlugin plugin = ShopPlugin.getInstance();
 
-        // Safety permission check
-        if (permission != null && !permission.isEmpty()) {
-            if (!player.hasPermission(permission)) {
-                player.sendMessage(plugin.getMessages().getMessage("no-permission"));
-                player.closeInventory();
-                return;
-            }
+        String shopKey = player.hasMetadata("buy.shopKey") ? player.getMetadata("buy.shopKey").getFirst().asString() : null;
+        ShopData accessShop = shopKey == null ? null : plugin.getShopManager().getShop(shopKey);
+        if (plugin.getItemDiscovery() != null && !plugin.getItemDiscovery().guardTrade(player, "buy", shopKey, itemKey)) return;
+        var access = TransactionService.eligibility(plugin, player, accessShop, findShopItem(player, shopKey, itemKey), permission);
+        if (!access.allowed()) {
+            player.sendMessage(access.message());
+            player.closeInventory();
+            return;
         }
 
-        // Time restriction check
-        String shopKey = player.hasMetadata("buy.shopKey") ? player.getMetadata("buy.shopKey").get(0).asString() : null;
-        if (shopKey != null) {
-            ShopData shop = plugin.getShopManager().getShop(shopKey);
-            if (shop != null) {
-                // Shop availability
-                if (!ShopTimeUtil.isShopAvailable(shop.getAvailableTimes())) {
-                    player.sendMessage(plugin.getMessages().getMessage("shop-not-available")
-                            .replace("%shop%", ShopItemUtil.color(shop.getGuiName()))
-                            .replace("%available-times%", ShopTimeUtil.formatAvailableTimes(shop.getAvailableTimes(), plugin)));
-                    player.closeInventory();
-                    return;
-                }
-                // Item availability
-                if (itemKey != null) {
-                    ShopItem si = shop.getItemByUniqueKey(itemKey);
-                    if (si != null && !ShopTimeUtil.isShopAvailable(si.getAvailableTimes())) {
-                        player.sendMessage(plugin.getMessages().getMessage("shop-not-available")
-                                .replace("%shop%", si.getName() != null ? ShopItemUtil.color(si.getName()) : si.getMaterial().name())
-                                .replace("%available-times%", ShopTimeUtil.formatAvailableTimes(si.getAvailableTimes(), plugin)));
-                        player.closeInventory();
-                        return;
-                    }
-                }
-            }
-        }
 
         EconomyHook eco = plugin.getEconomy();
 
@@ -749,50 +721,30 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
                   return;
               }
 
-              // Check limit
-              if (limit > 0 && itemKey != null) {
-                  int current = plugin.getDataManager().getPlayerCount(player.getUniqueId(), itemKey);
-                  if (current + amount > limit) {
-                      player.sendMessage(plugin.getMessages().getMessage("purchase-limit-reached")
-                              .replace("%current%", String.valueOf(current))
-                              .replace("%limit%", String.valueOf(limit)));
-                      return;
-                  }
+              var playerLimit = TransactionService.playerLimit(plugin, player, itemKey, amount, limit, true);
+              if (!playerLimit.allowed()) {
+                  player.sendMessage(playerLimit.message());
+                  return;
+              }
+              var stockLimit = TransactionService.purchaseStock(plugin, itemKey, amount, globalLimit);
+              if (!stockLimit.allowed()) {
+                  player.sendMessage(stockLimit.message());
+                  return;
               }
 
-              // Check global limit
-              if (globalLimit > 0 && itemKey != null) {
-                  int current = plugin.getDataManager().getGlobalCount(itemKey);
-                  if (current + amount > globalLimit) {
-                      player.sendMessage(plugin.getMessages().getMessage("global-limit-reached")
-                              .replace("%current%", String.valueOf(current))
-                              .replace("%limit%", String.valueOf(globalLimit)));
-                      return;
-                  }
-              }
 
-              ShopItem matchedItem = findShopItem(shopKey, itemKey);
-              if (matchedItem != null) {
-                  ItemConditionUtil.ConditionResult condition = ItemConditionUtil.check(plugin, player, matchedItem);
-                  if (!condition.allowed()) {
-                      player.sendMessage(condition.message());
-                      return;
-                  }
-              }
+              ShopItem matchedItem = findShopItem(player, shopKey, itemKey);
               double effectiveUnitPrice = price;
               double effectiveMinPrice = minPrice;
               double effectiveMaxPrice = maxPrice;
               boolean effectiveDynamicPricing = dynamicPricing;
               if (matchedItem != null) {
-                  ShopData matchedShop = shopKey != null ? plugin.getShopManager().getShop(shopKey) : null;
-                  effectiveDynamicPricing = matchedItem.isDynamicPricing()
-                          || (matchedItem.getBuyPriceFormula() != null && !matchedItem.getBuyPriceFormula().trim().isEmpty());
-                  effectiveMinPrice = matchedItem.getMinPrice();
-                  effectiveMaxPrice = matchedItem.getMaxPrice();
-                  double campaignMultiplier = CampaignUtil.getActiveBuyMultiplier(matchedShop, matchedItem);
-                  if (effectiveMinPrice > 0D) effectiveMinPrice *= campaignMultiplier;
-                  if (effectiveMaxPrice > 0D) effectiveMaxPrice *= campaignMultiplier;
-                  effectiveUnitPrice = calculatePrice(matchedShop, matchedItem);
+                  ShopData matchedShop = shopKey == null ? null : plugin.getShopManager().getShop(shopKey);
+                  var quote = TransactionService.price(plugin, matchedShop, matchedItem, true, true, 1D);
+                  effectiveDynamicPricing = quote.dynamic();
+                  effectiveMinPrice = quote.minimum();
+                  effectiveMaxPrice = quote.maximum();
+                  effectiveUnitPrice = quote.unit();
               }
 
               double total = calculateTransactionTotal(effectiveUnitPrice, amount, buyPricePerItem, priceUnitAmount);
@@ -866,23 +818,15 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
                   return;
               }
 
-              EconomyHook.EconomyOperationResult withdrawResult = eco.tryWithdraw(player, total);
-              if (!withdrawResult.success()) {
-                  TransactionSafetyGuard.auditEconomyFailure(
-                          plugin,
-                          player,
-                          "withdraw",
-                          shopKey,
-                          itemKey,
-                          material,
-                          total,
-                          withdrawResult.errorMessage()
-                  );
-                  player.sendMessage(plugin.getMessages().getMessage("economy-error-purchase"));
-                  return;
-              }
-
-              try {
+              ItemStack preparedTemplate = deliveryTemplate;
+              ItemStack[] originalContents = TransactionService.snapshot(player.getInventory().getContents());
+              double settledUnitPrice = effectiveUnitPrice;
+              boolean settledDynamic = effectiveDynamicPricing;
+              var result = TransactionService.purchase(plugin, player,
+                      new TransactionService.Context("purchase", shopKey, itemKey,
+                              me.dralle.shop.data.TransactionEntry.Type.PURCHASE,
+                              List.of(new me.dralle.shop.data.TransactionEntry.Line(shopKey,
+                                      itemKey != null ? itemKey : material.name(), amount, total))), total, () -> {
                   // Execute commands if present
                   if (commands != null && !commands.isEmpty()) {
                       for (String cmd : commands) {
@@ -905,55 +849,32 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
                   }
 
                   if (shouldGiveItem) {
-                      giveItemTemplateSafe(player, deliveryTemplate, amount);
+                      giveItemTemplateSafe(player, preparedTemplate, amount);
                   }
-              } catch (Exception ex) {
-                  TransactionSafetyGuard.auditEconomyFailure(
-                          plugin,
-                          player,
-                          "post-withdraw",
-                          shopKey,
-                          itemKey,
-                          material,
-                          total,
-                          ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()
-                  );
-                  EconomyHook.EconomyOperationResult refundResult = eco.tryDeposit(player, total);
-                  if (!refundResult.success()) {
-                      TransactionSafetyGuard.auditEconomyFailure(
-                              plugin,
-                              player,
-                              "refund",
-                              shopKey,
-                              itemKey,
-                              material,
-                              total,
-                              refundResult.errorMessage()
-                      );
-                      ConsoleLog.error(plugin, "Automatic refund failed for " + player.getName() + ": " + refundResult.errorMessage());
-                  }
-                  player.sendMessage(plugin.getMessages().getMessage("purchase-rollback-failed"));
-                  return;
-              }
-
-        // Update counts
-        if (itemKey != null) {
-            plugin.getDataManager().incrementPlayerCount(player.getUniqueId(), itemKey, amount);
-            if (effectiveDynamicPricing || globalLimit > 0) {
-                plugin.getDataManager().incrementGlobalCount(itemKey, amount);
+              }, () -> player.getInventory().setContents(originalContents), () -> {
+                  TransactionService.updateCounts(plugin, player, itemKey, amount, true, settledDynamic, globalLimit, false);
+                  TransactionSafetyGuard.rememberSuccessfulUnitPrice(TransactionSafetyGuard.ACTION_BUY, itemKey, settledUnitPrice);
+              });
+        if (!result.completed()) {
+            if (result.status() == me.dralle.shop.economy.TransactionResult.Status.COMPENSATION_FAILED) {
+                player.sendMessage("Refund / transaction reference: " + result.id());
             }
+            String message = result.failureReason() == me.dralle.shop.economy.TransactionResult.FailureReason.PAYMENT_FAILED
+                    ? "economy-error-purchase" : "purchase-rollback-failed";
+            player.sendMessage(plugin.getMessages().getMessage(message));
+            return;
         }
         plugin.getGenericShopGui().requestRefresh();
-        TransactionSafetyGuard.rememberSuccessfulUnitPrice(TransactionSafetyGuard.ACTION_BUY, itemKey, effectiveUnitPrice);
 
         plugin.itemsBought += amount;
+        if (plugin.getItemDiscovery() != null) plugin.getItemDiscovery().recordRecent(player, shopKey, matchedItem);
         plugin.debug("Purchase successful: " + player.getName() + " bought " + amount + "x " + material + " for $" + total);
 
         // Fire ShopPurchaseEvent
         if (itemKey != null && shopKey != null) {
             ShopData shop = plugin.getShopManager().getShop(shopKey);
             if (shop != null) {
-                ShopItem si = shop.getItemByUniqueKey(itemKey);
+                ShopItem si = findShopItem(player, shopKey, itemKey);
                 if (si != null) {
                     me.dralle.shop.api.events.ShopPurchaseEvent purchaseEvent =
                             new me.dralle.shop.api.events.ShopPurchaseEvent(player, si, amount, total, shopKey);
@@ -992,7 +913,7 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
             if (shopKey != null) {
                 ShopData shop = plugin.getShopManager().getShop(shopKey);
                 if (shop != null) {
-                    ShopItem si = shop.getItemByUniqueKey(itemKey);
+                    ShopItem si = findShopItem(player, shopKey, itemKey);
                     if (si != null) {
                         nextPrice = calculatePrice(shop, si);
                     }
@@ -1006,7 +927,8 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
         open(player, material, nextPrice, amount, priceUnitAmount, spawnerType, spawnerItem, potionType, potionLevel, customName, customLore, enchantments, hideAttr, hideAdd, requireName, requireLore, unstableTnt, buyPricePerItem, shopKey, shopPage, itemKey, limit, globalLimit, dynamicPricing, minPrice, maxPrice, priceChange, commands, commandRunAs, runCommandOnly, permission);
     }
 
-    private ShopItem findShopItem(String shopKey, String itemKey) {
+    private ShopItem findShopItem(Player player, String shopKey, String itemKey) {
+        if (ShopPlugin.getInstance().getItemDiscovery() != null) return ShopPlugin.getInstance().getItemDiscovery().transactionItem(player, "buy", shopKey, itemKey);
         if (shopKey == null || itemKey == null) return null;
         ShopData shop = ShopPlugin.getInstance().getShopManager().getShop(shopKey);
         if (shop == null) return null;
@@ -1061,7 +983,7 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
         }
     }
 
-    private static ItemStack createDeliveryTemplate(Material material,
+    public static ItemStack createDeliveryTemplate(Material material,
                                                     String spawnerType,
                                                     String spawnerItem,
                                                     String potionType,
@@ -1091,7 +1013,9 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
                 if (spawnerPlugin == null || !spawnerPlugin.isEnabled()) {
                     throw new IllegalStateException("SmartSpawner is no longer enabled");
                 }
-                return SmartSpawnerHook.createSpawnerItem(spawnerPlugin, spawnerType, spawnerItem);
+                ItemStack nativeItem = SmartSpawnerHook.createSpawnerItem(spawnerPlugin, spawnerType, spawnerItem);
+                applyDeliveryMetadata(nativeItem, customName, customLore, enchantments, hideAttr, hideAdd);
+                return nativeItem;
             }
         }
 
@@ -1141,26 +1065,7 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
             ShopItemUtil.applyHeadTexture(item, headTexture, headOwner);
         }
 
-        // Apply enchantments
-        if (enchantments != null && !enchantments.isEmpty()) {
-            ShopItemUtil.applyEnchantments(item, enchantments);
-        }
-
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            if (customName != null) meta.setDisplayName(ShopItemUtil.color(customName));
-            if (customLore != null && !customLore.isEmpty()) {
-                List<String> coloredLore = new ArrayList<>();
-                for (String line : customLore) {
-                    if (line == null) continue;
-                    coloredLore.addAll(ShopItemUtil.splitAndColor(line));
-                }
-                meta.setLore(coloredLore);
-            }
-            if (hideAttr) meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
-            if (hideAdd) meta.addItemFlags(ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
-            item.setItemMeta(meta);
-        }
+        applyDeliveryMetadata(item, customName, customLore, enchantments, hideAttr, hideAdd);
 
         // Apply unstable TNT components if enabled
         if (unstableTnt && material == Material.TNT) {
@@ -1206,6 +1111,24 @@ Inventory inv = new PurchaseHolder().createInventory(54, title);
     /* ============================================================
      * METADATA HELPERS
      * ============================================================ */
+    private static void applyDeliveryMetadata(ItemStack item, String customName, List<String> customLore,
+                                              Map<String, Integer> enchantments, boolean hideAttr, boolean hideAdd) {
+        if (enchantments != null && !enchantments.isEmpty()) ShopItemUtil.applyEnchantments(item, enchantments);
+        ItemMeta metadata = item.getItemMeta();
+        if (metadata == null) return;
+        if (customName != null) metadata.setDisplayName(ShopItemUtil.color(customName));
+        if (customLore != null && !customLore.isEmpty()) {
+            List<String> coloredLore = new ArrayList<>();
+            for (String line : customLore) {
+                if (line != null) coloredLore.addAll(ShopItemUtil.splitAndColor(line));
+            }
+            metadata.setLore(coloredLore);
+        }
+        if (hideAttr) metadata.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
+        if (hideAdd) metadata.addItemFlags(ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
+        item.setItemMeta(metadata);
+    }
+
     private static String meta(Player p, String key, String def) {
         return p.hasMetadata(key) ? p.getMetadata(key).getFirst().asString() : def;
     }

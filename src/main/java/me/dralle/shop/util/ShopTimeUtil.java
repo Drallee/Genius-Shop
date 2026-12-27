@@ -3,6 +3,9 @@ package me.dralle.shop.util;
 import me.dralle.shop.ShopPlugin;
 
 import java.time.DayOfWeek;
+import java.time.Clock;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -20,12 +23,36 @@ public class ShopTimeUtil {
      * @return true if shop is available (or no restrictions), false otherwise
      */
     public static boolean isShopAvailable(List<String> restrictions) {
+        return isShopAvailable(restrictions, Clock.systemDefaultZone());
+    }
+
+    public static boolean isShopAvailable(List<String> restrictions, ShopPlugin plugin) {
+        return isShopAvailable(restrictions, Clock.system(getTimezone(plugin)));
+    }
+
+    public static ZoneId getTimezone(ShopPlugin plugin) {
+        String configured = plugin.getConfig().getString("timezone", "server");
+        if (configured == null || configured.isBlank() || configured.trim().equalsIgnoreCase("server")) {
+            return ZoneId.systemDefault();
+        }
+        try {
+            return ZoneId.of(configured.trim());
+        } catch (java.time.DateTimeException ignored) {
+            return ZoneId.systemDefault();
+        }
+    }
+
+    static boolean isShopAvailable(List<String> restrictions, Clock clock) {
+        return isShopAvailable(restrictions, ZonedDateTime.now(clock));
+    }
+
+    public static boolean isShopAvailable(List<String> restrictions, java.time.ZonedDateTime at) {
         if (restrictions == null || restrictions.isEmpty()) {
             return true; // No restrictions = always available
         }
 
-        LocalDate now = LocalDate.now();
-        LocalTime timeNow = LocalTime.now();
+        LocalDate now = at.toLocalDate();
+        LocalTime timeNow = at.toLocalTime();
         DayOfWeek dayOfWeek = now.getDayOfWeek();
 
         // All restrictions must pass (AND logic)
@@ -74,6 +101,32 @@ public class ShopTimeUtil {
         }
 
         return true;
+    }
+
+    public static List<java.time.Instant> simulationTimes(List<String> restrictions, java.time.Instant anchor) {
+        return simulationTimes(restrictions, anchor, ZoneId.systemDefault());
+    }
+
+    public static List<java.time.Instant> simulationTimes(List<String> restrictions, java.time.Instant anchor, ZoneId zone) {
+        java.util.Set<java.time.Instant> times = new java.util.TreeSet<>();
+        LocalDate today = anchor.atZone(zone).toLocalDate();
+        for (int day = 0; day < 8; day++) {
+            LocalDate date = today.plusDays(day);
+            times.add(date.atTime(12, 0).atZone(zone).toInstant());
+            if (restrictions == null) continue;
+            for (String restriction : restrictions) {
+                if (restriction == null) continue;
+                String value = restriction.trim();
+                try {
+                    if (value.matches("\\d{1,2}:\\d{2}(?i)(AM|PM)?-\\d{1,2}:\\d{2}(?i)(AM|PM)?")) {
+                        for (String bound : value.split("-")) times.add(date.atTime(parseTime(bound)).atZone(zone).toInstant());
+                    } else if (value.contains(" to ")) {
+                        for (String bound : value.split(" to ")) times.add(LocalDate.parse(bound.trim()).atTime(12, 0).atZone(zone).toInstant());
+                    }
+                } catch (RuntimeException ignored) { /* Invalid restrictions are reported by catalog validation. */ }
+            }
+        }
+        return List.copyOf(times);
     }
 
     /**

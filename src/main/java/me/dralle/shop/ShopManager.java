@@ -6,15 +6,13 @@ import me.dralle.shop.model.ShopData;
 import me.dralle.shop.model.ShopCampaign;
 import me.dralle.shop.model.ShopItem;
 import me.dralle.shop.stock.StockResetRule;
-import me.dralle.shop.util.CampaignUtil;
-import me.dralle.shop.util.ItemConditionUtil;
-import me.dralle.shop.util.PriceFormulaUtil;
 import me.dralle.shop.util.ShopItemUtil;
 import me.dralle.shop.util.ShopTimeUtil;
 import me.dralle.shop.util.YamlUtil;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.configuration.file.FileConfiguration;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.configuration.ConfigurationSection;
 
 import java.time.DayOfWeek;
@@ -25,6 +23,10 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.io.File;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 
 public class ShopManager {
@@ -36,18 +38,37 @@ public class ShopManager {
     private CompiledShopCatalog compiledCatalog;
 
     public ShopManager(ShopPlugin plugin) {
-        this.plugin = plugin;
-        this.validationMessages.clear();
-        ShopFileManager fileManager = plugin.getShopFileManager();
-        loadGlobalCampaigns();
+        this(plugin, shopConfigurations(plugin.getShopFileManager()), campaignConfiguration(plugin), true);
+    }
 
-        if (fileManager.getShopKeys().isEmpty()) {
-            me.dralle.shop.util.ConsoleLog.warn(plugin, "No shops found in shops/ folder!");
+    private static Map<String, FileConfiguration> shopConfigurations(ShopFileManager files) {
+        Map<String, FileConfiguration> configurations = new LinkedHashMap<>();
+        for (String key : files.getShopKeys()) configurations.put(key, files.getShopConfig(key));
+        return configurations;
+    }
+
+    private static FileConfiguration campaignConfiguration(ShopPlugin plugin) {
+        File file = new File(plugin.getDataFolder(), "campaigns.yml");
+        return file.exists() ? YamlUtil.loadUtf8(file) : new org.bukkit.configuration.file.YamlConfiguration();
+    }
+
+    public ShopManager(ShopPlugin plugin, Map<String, ? extends FileConfiguration> configurations, FileConfiguration campaignConfig) {
+        this(plugin, configurations, campaignConfig, false);
+    }
+
+    private ShopManager(ShopPlugin plugin, Map<String, ? extends FileConfiguration> configurations, FileConfiguration campaignConfig, boolean logMessages) {
+        this.plugin = plugin;
+        populateTimezone();
+        this.validationMessages.clear();
+        loadGlobalCampaigns(campaignConfig);
+
+        if (configurations.isEmpty()) {
+            if (logMessages) me.dralle.shop.util.ConsoleLog.warn(plugin, "No shops found in shops/ folder!");
             return;
         }
 
-        for (String shopKey : fileManager.getShopKeys()) {
-            FileConfiguration shopConfig = fileManager.getShopConfig(shopKey);
+        for (String shopKey : configurations.keySet()) {
+            FileConfiguration shopConfig = configurations.get(shopKey);
             if (shopConfig == null) continue;
 
             String guiName = shopConfig.getString("gui-name", "&8Shop");
@@ -67,7 +88,7 @@ public class ShopManager {
                         "shop:" + shopKey + ".available-times",
                         "Invalid time restriction: " + invalid
                 ));
-                me.dralle.shop.util.ConsoleLog.warn(plugin, "Invalid 'available-times' in shop '" + shopKey + "': " + invalid);
+                if (logMessages) me.dralle.shop.util.ConsoleLog.warn(plugin, "Invalid 'available-times' in shop '" + shopKey + "': " + invalid);
             }
 
             // ----------------------------------------------------------
@@ -94,12 +115,13 @@ public class ShopManager {
                     shopSellAddsToStock,
                     shopAllowSellStockOverflow,
                     campaigns,
-                    campaignKey
+                    campaignKey,
+                    shopConfig.getConfigurationSection("layout")
             ));
         }
         runPostCompileValidation();
         this.compiledCatalog = new CompiledShopCatalog(shops, validationMessages, Instant.now());
-        if (!validationMessages.isEmpty()) {
+        if (logMessages && !validationMessages.isEmpty()) {
             long errors = validationMessages.stream().filter(m -> m.severity() == ValidationMessage.Severity.ERROR).count();
             long warns = validationMessages.stream().filter(m -> m.severity() == ValidationMessage.Severity.WARNING).count();
             String summary = "Shop compile completed with " + warns + " warning(s) and " + errors + " error(s).";
@@ -383,11 +405,8 @@ public class ShopManager {
         return out;
     }
 
-    private void loadGlobalCampaigns() {
+    private void loadGlobalCampaigns(FileConfiguration cfg) {
         globalCampaigns.clear();
-        File file = new File(plugin.getDataFolder(), "campaigns.yml");
-        if (!file.exists()) return;
-        FileConfiguration cfg = YamlUtil.loadUtf8(file);
         List<Map<?, ?>> raw = cfg.getMapList("campaigns");
         if (raw == null) return;
         for (Map<?, ?> entry : raw) {
@@ -406,6 +425,26 @@ public class ShopManager {
         }
     }
 
+    private void populateTimezone() {
+        String path = "timezone";
+        FileConfiguration config = plugin.getConfig();
+        String timezone = config.contains(path, true) ? config.getString(path) : null;
+        if (timezone != null && !timezone.isBlank()) return;
+
+        String defaultTimezone = "server";
+        try (InputStream in = plugin.getResource("config.yml")) {
+            if (in != null) {
+                FileConfiguration defaults = YamlConfiguration.loadConfiguration(
+                        new InputStreamReader(in, StandardCharsets.UTF_8));
+                defaultTimezone = defaults.getString(path, "server");
+            }
+        } catch (IOException e) {
+            me.dralle.shop.util.ConsoleLog.warn(plugin, "Could not read default timezone: " + e.getMessage());
+        }
+        config.set(path, defaultTimezone);
+        plugin.saveConfig();
+    }
+
     private StockResetRule parseShopResetRule(String shopKey, FileConfiguration config) {
         ConfigurationSection sec = config.getConfigurationSection("stock-reset");
         if (sec == null) return null;
@@ -419,7 +458,7 @@ public class ShopManager {
 
         if (raw instanceof String) {
             String type = (String) raw;
-            return parseResetValues("item '" + matName + "'", type, "00:00", null, null, null, null, null, null, "server", true);
+            return parseResetValues("item '" + matName + "'", type, "00:00", null, null, null, null, null, null, null, true);
         }
 
         if (raw instanceof Map) {
@@ -432,7 +471,7 @@ public class ShopManager {
             Integer monthDay = intVal(m.get("month-day"), null);
             String date = stringVal(m.get("date"), null);
             Integer interval = intVal(m.get("interval"), null);
-            String timezone = stringVal(m.get("timezone"), "server");
+            String timezone = stringVal(m.get("timezone"), null);
             boolean enabled = boolVal(m.get("enabled"), true);
             return parseResetValues("item '" + matName + "'", type, time, dayOfWeek, dayOfMonth, month, monthDay, date, interval, timezone, enabled);
         }
@@ -450,7 +489,7 @@ public class ShopManager {
         Integer monthDay = sec.contains("month-day") ? sec.getInt("month-day") : null;
         String date = sec.getString("date", null);
         Integer interval = sec.contains("interval") ? sec.getInt("interval") : null;
-        String timezone = sec.getString("timezone", "server");
+        String timezone = sec.getString("timezone");
         boolean enabled = sec.getBoolean("enabled", true);
         return parseResetValues(context, type, time, dayOfWeek, dayOfMonth, month, monthDay, date, interval, timezone, enabled);
     }
@@ -477,6 +516,10 @@ public class ShopManager {
             return null;
         }
 
+        if (timezoneRaw == null || timezoneRaw.isBlank()) {
+            timezoneRaw = plugin.getConfig().getString("timezone", "server");
+        }
+        if (timezoneRaw != null) timezoneRaw = timezoneRaw.trim();
         ZoneId zone = ZoneId.systemDefault();
         if (timezoneRaw != null && !timezoneRaw.equalsIgnoreCase("server")) {
             try {
@@ -642,29 +685,13 @@ public class ShopManager {
             if (onlyShopKey != null && !onlyShopKey.isEmpty() && !entry.getKey().equalsIgnoreCase(onlyShopKey)) continue;
             ShopData shop = entry.getValue();
 
-            // Permission check
-            if (player != null && shop.getPermission() != null && !shop.getPermission().isEmpty()) {
-                if (!player.hasPermission(shop.getPermission())) continue;
-            }
+            if (!me.dralle.shop.economy.TransactionService.eligibility(plugin, player, shop, null, null).allowed()) continue;
 
-            // Time restriction check
-            if (!ShopTimeUtil.isShopAvailable(shop.getAvailableTimes())) continue;
 
             for (ShopItem si : shop.getItems()) {
                 if (si.getSellPrice() != null && si.getSellPrice() > 0) {
-                    // Item-level permission check
-                    if (player != null && si.getPermission() != null && !si.getPermission().isEmpty()) {
-                        if (!player.hasPermission(si.getPermission())) continue;
-                    }
+                    if (!me.dralle.shop.economy.TransactionService.eligibility(plugin, player, shop, si, null).allowed()) continue;
 
-                    // Item-level time restriction check
-                    if (!ShopTimeUtil.isShopAvailable(si.getAvailableTimes())) continue;
-
-                    // Advanced conditions check
-                    if (player != null) {
-                        ItemConditionUtil.ConditionResult condition = ItemConditionUtil.check(plugin, player, si);
-                        if (!condition.allowed()) continue;
-                    }
 
                     if (ShopItemUtil.isSameItem(stack, si)) {
                         matches.add(new SellInfo(si, entry.getKey()));
@@ -679,8 +706,7 @@ public class ShopManager {
     private double currentSellPrice(SellInfo info) {
         if (info == null || info.item == null) return 0D;
         ShopData shop = info.shopKey != null ? getShop(info.shopKey) : null;
-        double candidatePrice = PriceFormulaUtil.resolveSellBasePrice(plugin, info.item);
-        return CampaignUtil.applySellCampaign(shop, info.item, candidatePrice);
+        return me.dralle.shop.economy.TransactionService.price(plugin, shop, info.item, false, true, 1D).unit();
     }
 
     public CompiledShopCatalog getCompiledCatalog() {

@@ -43,7 +43,6 @@ items:
       - menus.main.items.spawners.lore
     shop-key: spawners
     permission: geniusshop.shop.spawners
-    hide-attributes: false
     hide-additional: true
   farming:
     slot: 13
@@ -52,6 +51,7 @@ items:
     lore:
       - menus.main.items.farming.lore
     shop-key: farming
+    hide-attributes: true
   misc:
     slot: 14
     material: REDSTONE
@@ -73,6 +73,7 @@ items:
     lore:
       - menus.main.items.special.lore
     shop-key: special
+    hide-attributes: true
   weekend_market:
     slot: 23
     material: NETHER_STAR
@@ -105,3 +106,24 @@ items:
     lore:
       - menus.main.items.close.lore
     action: close
+  search:
+    slot: 29
+    material: COMPASS
+    name: discovery.search
+    action: command
+    command: 'shop search'
+    run-as: player
+  favorites:
+    slot: 30
+    material: NETHER_STAR
+    name: discovery.favorites
+    action: command
+    command: 'shop favorites'
+    run-as: player
+  recent:
+    slot: 32
+    material: CLOCK
+    name: discovery.recent
+    action: command
+    command: 'shop recent'
+    run-as: player
